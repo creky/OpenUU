@@ -2533,10 +2533,19 @@ html[data-lang="ru"] .dock-chat-svg {
 /* ============================================================================
    DOWNLOAD CARDS
    ============================================================================ */
+/* 6 tracks: 3 desktop cards (macOS, Windows, Linux) on top, 2 mobile cards below */
 .dl-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 16px;
+}
+
+.dl-grid > .dl-box:nth-child(-n + 3) {
+  grid-column: span 2;
+}
+
+.dl-grid > .dl-box:nth-child(n + 4) {
+  grid-column: span 3;
 }
 
 .dl-box {
@@ -2556,7 +2565,7 @@ html[data-lang="ru"] .dock-chat-svg {
   box-shadow: 0 10px 30px rgba(9, 9, 11, 0.07);
 }
 
-/* Full-width Web client card below the four native cards */
+/* Full-width Web client card below the five native cards */
 .dl-web {
   margin-top: 16px;
   flex-direction: row;
@@ -2649,6 +2658,19 @@ html[data-lang="ru"] .dock-chat-svg {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.dl-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 8px;
+}
+
+.dl-alt-sep {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
 }
 
 /* Download mirror speed test (R2 / CF CDN / GitHub) */
@@ -3589,7 +3611,15 @@ kbd {
   }
 
   .dl-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dl-grid > .dl-box {
+    grid-column: span 1;
+  }
+
+  .dl-grid > .dl-box:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   .web-band-inner {
@@ -3843,6 +3873,11 @@ kbd {
   .dl-grid {
     grid-template-columns: 1fr;
     gap: 14px;
+  }
+
+  .dl-grid > .dl-box,
+  .dl-grid > .dl-box:last-child:nth-child(odd) {
+    grid-column: auto;
   }
 
   .dl-box {

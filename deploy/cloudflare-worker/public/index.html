@@ -6,7 +6,7 @@
   <title>OpenUU — 把另一台电脑上的软件，直接拉到眼前用</title>
   <meta
     name="description"
-    content="OpenUU 是免费开源的远程控制工具。除了完整远程桌面，还能把家里或公司电脑上的单个软件窗口拉到当前屏幕并排使用，也能在电脑上远程操控安卓手机。支持 Mac、Windows、安卓、iPhone / iPad，以及免安装的浏览器网页版。"
+    content="OpenUU 是免费开源的远程控制工具。除了完整远程桌面，还能把家里或公司电脑上的单个软件窗口拉到当前屏幕并排使用，也能在电脑上远程操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad，以及免安装的浏览器网页版。"
   />
   <meta name="theme-color" content="#fafafa" />
   <link rel="icon" type="image/png" href="/favicon.png" />
@@ -29,12 +29,12 @@
   <meta property="og:title" content="OpenUU — 把另一台电脑或手机，直接拉到眼前用" />
   <meta
     property="og:description"
-    content="免费开源的远程控制软件：把远端 Mac / Windows 电脑的单个软件窗口拉到当前屏幕并排使用，免 Root 操控安卓手机。支持 Mac、Windows、安卓、iPhone / iPad 与浏览器网页版。"
+    content="免费开源的远程控制软件：把远端 Mac / Windows / Linux 电脑的单个软件窗口拉到当前屏幕并排使用，免 Root 操控安卓手机。支持 Mac、Windows、Linux、安卓、iPhone / iPad 与浏览器网页版。"
   />
   <meta property="og:image" content="https://openuu.1kb.ren/assets/single-window-mode.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="stylesheet" href="/styles.css?v=20261209-1" />
+  <link rel="stylesheet" href="/styles.css?v=20261209-2" />
 </head>
 <body>
   <!-- ========================================================================
@@ -123,9 +123,9 @@
          ====================================================================== -->
     <section class="hero">
       <div class="container">
-        <a href="#mobile" class="hero-announce">
+        <a href="#download" class="hero-announce">
           <i class="live-dot" aria-hidden="true"></i>
-          <span data-i18n="hero.announce">v0.9.0 · Snug 风格手机交互、6 项桌面侧栏与链路检测 ›</span>
+          <span data-i18n="hero.announce">v0.10.5 · 原生 Linux 支持（X11 & Wayland）、局域网直连加固与 10 语种 ›</span>
         </a>
 
         <h1 data-i18n-html="hero.h1">把另一台电脑上的软件，<br />直接拉到眼前用。</h1>
@@ -152,7 +152,7 @@
         </p>
 
         <div class="hero-reassure">
-          <span data-i18n="hero.r1">Mac · Windows · iOS · 安卓 · 网页版</span>
+          <span data-i18n="hero.r1">Mac · Windows · Linux · iOS · 安卓 · 网页版</span>
           <i aria-hidden="true">·</i>
           <span data-i18n="hero.r2">完全免费不限速</span>
           <i aria-hidden="true">·</i>
@@ -745,7 +745,7 @@
             <li>
               <span class="ws-spec-k" data-i18n="win.f6_k">工作区</span>
               <h4 data-i18n="win.f6_h">多台设备，一块屏幕</h4>
-              <p data-i18n="win.f6_p">同时连接多台 Mac、Windows 电脑和安卓设备（含安卓多窗口应用），像本地窗口一样随意摆放。</p>
+              <p data-i18n="win.f6_p">同时连接多台 Mac、Windows 电脑、Linux 电脑和安卓设备（含安卓多窗口应用），像本地窗口一样随意摆放。</p>
             </li>
           </ul>
         </article>
@@ -848,7 +848,7 @@
             </svg>
             <h3 data-i18n="why.c5_h3">6 项侧栏的桌面工作台</h3>
             <p data-i18n="why.c5_p">
-              Mac 与 Windows 侧栏分为日常使用（远程控制、设备列表、链路检测）和配置管理（安全与权限、网络与日志、设置）两组。支持开机自启，以及启动后自动开启被控。
+              Mac 与 Windows 侧栏分为日常使用（远程控制、设备列表、链路检测）和配置管理（安全与权限、网络与日志、设置）两组，支持开机自启，以及启动后自动开启被控。Linux 版同样内置远程控制、设备列表与链路检测。
             </p>
           </div>
 
@@ -882,7 +882,7 @@
               </svg>
               <div>
                 <h3 data-i18n="web.f1_h">控制端免安装</h3>
-                <p data-i18n="web.f1_p">借用的电脑、公司受管理的电脑、Linux 或 ChromeOS 都能用，关闭标签页即断开。</p>
+                <p data-i18n="web.f1_p">借用的电脑、公司受管理的电脑或 ChromeOS 都能用，关闭标签页即断开。</p>
               </div>
             </li>
             <li>
@@ -973,7 +973,7 @@
             <div class="step-number">1</div>
             <h3 data-i18n="how.s1_h3">在被控设备上开启「允许控制」</h3>
             <p data-i18n-html="how.s1_p">
-              在你想远程访问的那台 Mac、Windows 电脑或安卓手机上打开 OpenUU，点一下开启被控，屏幕上会自动显示本机的 <strong>9 位数字代码</strong>和访问密码。
+              在你想远程访问的那台 Mac、Windows 电脑、Linux 电脑或安卓手机上打开 OpenUU，点一下开启被控，屏幕上会自动显示本机的 <strong>9 位数字代码</strong>和访问密码。
             </p>
             <div class="code-demo" data-i18n="demo.code">996 007 886</div>
           </div>
@@ -982,7 +982,7 @@
             <div class="step-number">2</div>
             <h3 data-i18n="how.s2_h3">在另一台设备上输入代码</h3>
             <p data-i18n="how.s2_p">
-              打开你手头的另一台 Windows、Mac、手机或平板：如果连着同一个 Wi-Fi，直接点列表里出现的电脑名字；如果出门在外，输入那 9 位数字和密码即可。
+              打开你手头的另一台 Windows、Mac、Linux 电脑、手机或平板：如果连着同一个 Wi-Fi，直接点列表里出现的电脑名字；如果出门在外，输入那 9 位数字和密码即可。
             </p>
           </div>
 
@@ -1045,17 +1045,27 @@
                 <span class="rec-tag" data-i18n="dl.rec">适合当前设备</span>
               </div>
               <p class="dl-desc" data-i18n="dl.mac_desc">
-                既能控制别的 Mac / Windows 电脑，也能让别的设备连回来。适合 M1 / M2 / M3 / M4 系列芯片苹果电脑（macOS 14 及以上）。
+                既能控制别的 Mac / Windows / Linux 电脑，也能让别的设备连回来。提供 Apple Silicon（M1–M4）与 Intel 芯片两个版本（macOS 14 及以上）。
               </p>
             </div>
-            <a
-              data-dl-link="macos"
-              href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-macOS-arm64.dmg"
-              class="btn btn-primary"
-              data-i18n="dl.mac_btn"
-            >
-              下载 Mac 版 (.dmg)
-            </a>
+            <div class="dl-actions-col">
+              <a
+                data-dl-link="macos"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-macOS-arm64.dmg"
+                class="btn btn-primary"
+                data-i18n="dl.mac_btn"
+              >
+                下载 Mac 版 (.dmg)
+              </a>
+              <a
+                data-dl-link="macos-intel"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-macOS-x86_64.dmg"
+                class="dl-alt-link"
+                data-i18n="dl.mac_intel"
+              >
+                Intel 芯片版 (.dmg) ›
+              </a>
+            </div>
           </div>
 
           <!-- Windows -->
@@ -1066,7 +1076,7 @@
                 <span class="rec-tag" hidden data-i18n="dl.rec">适合当前设备</span>
               </div>
               <p class="dl-desc" data-i18n="dl.win_desc">
-                既能控制别的 Mac / Windows 电脑，也能让别的设备连回来。可选 SYSTEM 后台服务，锁屏和 UAC 弹窗也能远控。提供安装版与便携版，适合 Windows 10 / 11（64 位）。
+                既能控制别的 Mac / Windows / Linux 电脑，也能让别的设备连回来。可选 SYSTEM 后台服务，锁屏和 UAC 弹窗也能远控。提供安装版与便携版，适合 Windows 10 / 11（64 位）。
               </p>
               <p class="dl-fallback-note" id="win-fallback-note">当前提供 v0.8.1，v0.8.3 Windows 版即将上传</p>
             </div>
@@ -1087,6 +1097,48 @@
               >
                 免安装便携版 (.zip) ›
               </a>
+            </div>
+          </div>
+
+          <!-- Linux -->
+          <div class="dl-box" data-os="linux">
+            <div>
+              <div class="dl-top">
+                <span class="dl-title" data-i18n="dl.linux_title">Linux 电脑版</span>
+                <span class="rec-tag" hidden data-i18n="dl.rec">适合当前设备</span>
+              </div>
+              <p class="dl-desc" data-i18n="dl.linux_desc">
+                原生支持 X11 与 GNOME Wayland 控制端及被控端（单窗口与整屏桌面）。适合 Ubuntu 24.04+、Debian、Linux Mint 22.3+ 等发行版（x86_64 / ARM64）。
+              </p>
+            </div>
+            <div class="dl-actions-col">
+              <a
+                data-dl-link="linux"
+                href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-Linux-amd64.deb"
+                class="btn btn-secondary"
+                data-i18n="dl.linux_btn"
+              >
+                下载安装包 (.deb)
+              </a>
+              <div class="dl-alt-row">
+                <a
+                  data-dl-link="linux-tar"
+                  href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-Linux-x86_64.tar.gz"
+                  class="dl-alt-link"
+                  data-i18n="dl.linux_tar"
+                >
+                  便携版 (.tar.gz) ›
+                </a>
+                <span class="dl-alt-sep" aria-hidden="true">·</span>
+                <a
+                  data-dl-link="linux-arm64"
+                  href="https://github.com/onekb/OpenUU/releases/download/v0.10.5/OpenUU-v0.10.5-Linux-arm64.deb"
+                  class="dl-alt-link"
+                  data-i18n="dl.linux_arm64"
+                >
+                  ARM64 (.deb) ›
+                </a>
+              </div>
             </div>
           </div>
 
@@ -1119,7 +1171,7 @@
                 <span class="rec-tag" hidden data-i18n="dl.rec">适合当前设备</span>
               </div>
               <p class="dl-desc" data-i18n="dl.ios_desc">
-                用 iPhone 或 iPad 远程控制你的 Mac 或 Windows 电脑。暂未上架 App Store，提供未签名安装包，可用 AltStore / SideStore / Sideloadly 等工具安装。
+                用 iPhone 或 iPad 远程控制你的 Mac、Windows 或 Linux 电脑。暂未上架 App Store，提供未签名安装包，可用 AltStore / SideStore / Sideloadly 等工具安装。
               </p>
             </div>
             <a
@@ -1233,7 +1285,7 @@
               <span class="faq-plus" aria-hidden="true">+</span>
             </summary>
             <div class="faq-body" data-i18n-html="faq.a6">
-              在 Mac、Windows、安卓或 iPhone / iPad 客户端的「设置 → 更新通道」中选择「稳定版（推荐）」或「测试版（Beta）」。测试版会更早收到新功能，版本号旁显示橙色 <strong>BETA</strong> 标记；切回稳定版后，下一个正式版发布时会照常提示升级。本页下载的都是稳定版。
+              在 Mac、Windows、Linux、安卓或 iPhone / iPad 客户端的「设置 → 更新通道」中选择「稳定版（推荐）」或「测试版（Beta）」。测试版会更早收到新功能，版本号旁显示橙色 <strong>BETA</strong> 标记；切回稳定版后，下一个正式版发布时会照常提示升级。本页下载的都是稳定版。
             </div>
           </details>
 
@@ -1282,7 +1334,7 @@
               <span data-i18n="oss.title">开源不易，去 GitHub 点颗 Star 支持一下？</span>
             </div>
             <p data-i18n="oss.desc">
-              OpenUU 免费开源，没有广告，支持 Mac、Windows、iPhone / iPad、安卓与浏览器网页版。可以在 GitHub 查看源码、点 Star 关注更新，或在 Issues 反馈问题。
+              OpenUU 免费开源，没有广告，支持 Mac、Windows、Linux、iPhone / iPad、安卓与浏览器网页版。可以在 GitHub 查看源码、点 Star 关注更新，或在 Issues 反馈问题。
             </p>
           </div>
           <div class="oss-cta-buttons">
@@ -1332,7 +1384,7 @@
     </div>
   </footer>
 
-  <script src="/i18n.js?v=20261209-1" defer></script>
-  <script src="/app.js?v=20261209-1" defer></script>
+  <script src="/i18n.js?v=20261209-2" defer></script>
+  <script src="/app.js?v=20261209-2" defer></script>
 </body>
 </html>

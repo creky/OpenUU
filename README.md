@@ -50,19 +50,20 @@ OpenUU can stream one app window instead. It opens on your desktop next to your 
 | :--- | :--- | :--- |
 | **What you see** | The whole remote screen, scaled into one box | Only the windows you opened, at real size |
 | **Switching apps** | Click into the box, then find the app inside it | Each app has its own Dock or taskbar icon; `Cmd+Tab` goes straight to it |
-| **Several machines** | One remote screen per viewer window | Windows from several Macs, PCs and Android devices on one display |
+| **Several machines** | One remote screen per viewer window | Windows from several Macs, Windows PCs, Linux PCs and Android devices on one display |
 | **In a browser** | Everything stays inside one tab | Each app pops out into its own OS window, or stays on top in PiP |
 
 What that looks like day to day:
 
-- **Only the window you need.** Pull a single app from a Mac, Windows PC or Android device and put it next to your local apps.
+- **Only the window you need.** Pull a single app from a Mac, Windows PC, Linux PC or Android device and put it next to your local apps.
 - **macOS: its own Dock icon.** Each remote app appears in `Cmd+Tab` and Mission Control, shows unread badges, and opens when you click its notification.
 - **Windows: its own taskbar button.** Each remote app gets a separate `AppUserModelID`, so Windows doesn't group it under OpenUU.
+- **Linux: X11 and GNOME Wayland.** Native GTK4 + GStreamer windows, with `XComposite` per-window capture on X11 and `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on GNOME Wayland.
 - **Browser: pop-out and PiP.** In the [Web Client](https://openuu.1kb.ren/web/), any app pops out into a standalone OS window sized 1:1 to the remote window, or stays on top in Picture-in-Picture.
 - **Resize and type as if it were local.** Drag a window edge and the remote window resizes live. You type with your local IME.
 - **Clipboard and files cross machines.** Text and images sync both ways, and you can drag a file from Finder on your office Mac straight into a chat app on your home Mac.
 - **Per-app audio.** 48 kHz stereo from just that app, with optional automatic host mute.
-- **Several hosts side by side.** Connect to multiple Macs, Windows PCs and Android devices at once, including multi-window Android apps, and arrange all of their windows on one display.
+- **Several hosts side by side.** Connect to multiple Macs, Windows PCs, Linux PCs and Android devices at once, including multi-window Android apps, and arrange all of their windows on one display.
 
 ---
 
@@ -97,9 +98,9 @@ On iOS, Android and touch-capable mobile browsers, OpenUU opens remote sessions 
 
 ## Desktop App
 
-The macOS and Windows apps are both controller and host, and ship in 10 languages.
+The macOS, Windows and Linux apps are both controller and host, and ship in 10 languages.
 
-- **6-tab sidebar.** Daily use: `Remote Control`, `Devices`, `Link Check`. Configuration: `Security & Access` (system permissions, Windows service status, trusted devices), `Network & Logs` (coordination and relay settings, logs), and `Settings` (language, startup, video quality, audio and input sync, updates).
+- **6-tab sidebar** (5 tabs on Linux). Daily use: `Remote Control`, `Devices`, `Link Check`. Configuration: `Security & Access` (system permissions, Windows service status, trusted devices), `Network & Logs` (coordination and relay settings, logs; merged into `Settings` on Linux), and `Settings` (language, startup, video quality, audio and input sync, updates).
 - **Launch at Login and Auto-Start Host.** macOS registers a login item through `SMAppService`; Windows switches the service start type, or uses a highest-privilege logon task in portable mode. A second toggle turns Host Mode on at launch, so an unattended machine is reachable after a reboot.
 - **Plain-language Link Check.** Probes a device without interrupting active sessions and explains the path (LAN / P2P / relay), latency, jitter, packet loss, frame pacing and image clarity in plain words. Reports are kept per device. Badges compare **NAT type** (`Cone NAT` / `Symmetric NAT4` / `UDP Blocked`) and **public IPv6** availability on both ends. One click copies an AI prompt for enabling IPv6 / UPnP on your router, or for adding `DIRECT` and Fake-IP bypass rules to `Clash / Mihomo / Surge / Sing-box / v2rayN`.
 - **Windows `SYSTEM` service and lock-screen control.** The optional `OpenUUService` runs the host as `NT AUTHORITY\SYSTEM`, starts at boot, and follows the input desktop across `Win+L` and UAC prompts, so you can wake the lock screen and type a password or PIN remotely. Install it from Setup or from **Settings**.
@@ -108,8 +109,8 @@ The macOS and Windows apps are both controller and host, and ship in 10 language
 
 ## Quick Start
 
-1. **Turn on Host Mode on the device you want to control** (Mac, Windows PC or Android device). On macOS, grant **Screen Recording** and **Accessibility** the first time; Windows needs no setup.
-2. **Connect from a controller.** Use the native OpenUU app (Mac, Windows, iOS or Android), or open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) in a browser. The controller needs nothing installed; the host still needs OpenUU.
+1. **Turn on Host Mode on the device you want to control** (Mac, Windows PC, Linux PC or Android device). On macOS, grant **Screen Recording** and **Accessibility** the first time; Windows needs no setup. On Linux, X11 works out of the box; GNOME Wayland uses the system Screen Cast portal, plus the optional companion GNOME Shell Extension for Single-App Window mode.
+2. **Connect from a controller.** Use the native OpenUU app (Mac, Windows, Linux, iOS or Android), or open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) in a browser. The controller needs nothing installed; the host still needs OpenUU.
    - **Same LAN**: pick the discovered device and enter its access password.
    - **Over the internet**: enter the host's 9-digit device code and password, or paste its `openuu://` connection ticket.
 3. **Open a single app window or the full desktop.** Trusted devices reconnect without asking for the password again.
@@ -124,7 +125,7 @@ Prebuilt packages are on [**GitHub Releases**](https://github.com/onekb/OpenUU/r
 
 | Platform | Role | Package / Link | Requirements |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | Client & Host | `OpenUU-*-macOS-arm64.dmg` | macOS 14.0+; Single-App Window, Full Desktop, Launch at Login & auto-start Host |
+| **macOS (Apple Silicon & Intel)** | Client & Host | `OpenUU-*-macOS-arm64.dmg` (Apple Silicon)<br />`OpenUU-*-macOS-x86_64.dmg` (Intel) | macOS 14.0+; Single-App Window, Full Desktop, Launch at Login & auto-start Host |
 | **Windows (x64)** | Client & Host | `OpenUU-*-Windows-x64-Setup.exe` (installer)<br />`OpenUU-*-Windows-x64.zip` (portable) | Windows 10 / 11 64-bit; optional `SYSTEM` background service for lock-screen unlock & UAC, plus launch-at-startup & auto-start Host in both service and portable modes |
 | **Linux (X11 & Wayland)** | Client & Host | `OpenUU-*-Linux-amd64.deb` / `arm64.deb`<br />`OpenUU-*-Linux-*.tar.gz` | Linux Mint 22.3+ (X11) & Ubuntu 24.04 / 26.04+ (GNOME Wayland); native `XComposite` single-window & full-desktop on X11, `xdg-desktop-portal` + PipeWire + companion GNOME Shell Extension on Wayland |
 | **Android** | Client & Host | `OpenUU-*-Android-arm64.apk` | Android 8.0+ (`arm64-v8a`); host offers Basic (full screen) and Multi-Window (per-app) modes |
@@ -158,6 +159,29 @@ Or open **System Settings → Privacy & Security** and click **Open Anyway**. Th
 </details>
 
 <details>
+<summary><b>Linux: <code>.deb</code> and portable <code>.tar.gz</code> (X11 & GNOME Wayland)</b></summary>
+
+<br />
+
+On Ubuntu, Debian or Linux Mint, install the `.deb` (use `OpenUU-*-Linux-arm64.deb` on ARM64), then launch **OpenUU** from the app menu:
+
+```bash
+sudo apt install ./OpenUU-*-Linux-amd64.deb
+```
+
+On other distros, extract the portable archive (`OpenUU-*-Linux-arm64.tar.gz` on ARM64) and run the binary inside it:
+
+```bash
+mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
+./openuu/bin/openuu
+```
+
+- **X11**: Single-App Window (via `XComposite`) and Full Desktop work out of the box.
+- **GNOME Wayland**: Full Desktop goes through `xdg-desktop-portal` + PipeWire, so GNOME asks you to pick a screen the first time. Single-App Window uses the bundled companion GNOME Shell Extension, which OpenUU installs and enables for you; log out and back in once if GNOME Shell hasn't loaded it yet.
+
+</details>
+
+<details>
 <summary><b>Android: "Install unknown apps"</b></summary>
 
 <br />
@@ -183,7 +207,7 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
   <img src="./docs/images/web-client-en.png" alt="OpenUU Browser Web Client with a WebRTC P2P session and a popped-out app window" width="100%" />
 </p>
 
-- **Nothing to install on the controller.** Open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) on a borrowed laptop, a locked-down work machine, Linux, ChromeOS or an Intel Mac. Close the tab to disconnect. The computer you connect to still runs the native OpenUU host.
+- **Nothing to install on the controller.** Open [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) on a borrowed laptop, a locked-down work machine or ChromeOS. Close the tab to disconnect. The computer you connect to still runs the native OpenUU host.
 - **Direct WebRTC P2P.** The browser authenticates through the existing signaling and relay nodes, then moves video and input to a direct WebRTC UDP connection on LAN, IPv6 and most home broadband, using no relay bandwidth. Behind double symmetric NAT it stays on the encrypted relay.
 - **Pop-out windows, PiP and PWA.** Detach any app or the Full Desktop into its own OS window matched to the remote size, with live drag-to-resize. Pin one on top with Document Picture-in-Picture (Chrome / Edge 116+), or install the client as a PWA to drop the address bar.
 - **Hardware decoding and full input.** WebCodecs H.264 and HEVC (falls back to H.264 automatically), stereo audio with host mute, CJK IME input, clipboard sync, drag-and-drop file transfer, and a shortcut bar (`⌘W`, `⌘C`, `⌘V`, `⌘Tab`, `⌘Space`, `Esc`).
@@ -196,8 +220,8 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
 - **5-layer connection fallback.** Hosts on the same LAN are discovered automatically. Over the internet OpenUU tries **LAN QUIC → public IPv6 / port-forward → STUN / UDP hole punching (WebRTC P2P in the browser) → self-hosted relay → public relay** and keeps the fastest path that works. LAN addresses are read straight from the OS network interfaces, so a TUN/VPN proxy such as Clash or Surge doesn't hide them.
 - **No server of your own required.** There is no account to create, and connections work out of the box through the default public coordination and relay nodes. The Web Client reuses those nodes and needs no extra TURN or signaling server. If you'd rather keep everything on your own infrastructure, both services are [self-hostable](#self-hosting).
 - **Mobile workspace.** Snug-style touch workspace on iOS, Android and mobile browsers, with in-place window fitting on the host. See [Mobile](#mobile-snug-style-touch-workspace).
-- **Cross-OS shortcuts.** `Ctrl` and `⌘ Command` map automatically between macOS and Windows.
-- **10 languages, Stable and Beta channels.** The four native clients and the website speak Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, French, Portuguese (Brazil) and Russian, switchable without a restart. The Web Client is in Simplified Chinese and English. Pick the **Stable** or **Beta** update channel in Settings.
+- **Cross-OS shortcuts.** `Ctrl` and `⌘ Command` map automatically between macOS, Windows and Linux.
+- **10 languages, Stable and Beta channels.** All five native clients (macOS, Windows, Linux, Android and iOS) and the website speak Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, French, Portuguese (Brazil) and Russian, switchable without a restart. The Web Client is in Simplified Chinese and English. Pick the **Stable** or **Beta** update channel in Settings.
 - **End-to-end security.** TLS 1.3 with Ed25519 channel-bound authentication, a zero-knowledge PIN proof (WebRTC DTLS in the browser), lockout after repeated wrong passwords, trusted-device lists, and optional virtual display isolation.
 
 ---
@@ -216,11 +240,11 @@ The desktop app's **Network & Logs** tab has a built-in AI deployment prompt you
 ## FAQ
 
 - **Does the remote computer need OpenUU if I use the Web Client?**
-  Yes. The Web Client is only a controller. The Mac, Windows PC or Android device you connect to must run OpenUU with Host Mode on (v0.8.0+ for the direct WebRTC P2P upgrade).
+  Yes. The Web Client is only a controller. The Mac, Windows PC, Linux PC or Android device you connect to must run OpenUU with Host Mode on (v0.8.0+ for the direct WebRTC P2P upgrade).
 - **Can I stream single apps from an Android host?**
   Yes, in the host's Multi-Window mode, which streams each app as its own window. Basic mode streams the full screen.
-- **I'm on Linux, ChromeOS or an Intel Mac. What can I use?**
-  The [Web Client](https://openuu.1kb.ren/web/) as a controller. Native macOS builds currently target Apple Silicon (`arm64`); Intel Mac and Linux desktop builds are tracked in Issues.
+- **I'm on Linux, an Intel Mac or ChromeOS. What can I use?**
+  Linux and Intel Mac both have native Client & Host releases on [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest): `amd64` / `arm64` `.deb` packages and a portable `.tar.gz` for Linux (X11 and GNOME Wayland), and `OpenUU-*-macOS-x86_64.dmg` for Intel Macs. On ChromeOS, or on any machine where you'd rather install nothing, use the [Web Client](https://openuu.1kb.ren/web/) as a controller.
 - **My LAN session falls back to the relay when Clash / Surge TUN mode is on.**
   Update both host and client to **v0.8.0+**, which reads physical network interfaces directly instead of relying on the TUN default route. On macOS, also allow OpenUU under **Local Network**.
 - **How do I try Beta builds or go back to Stable?**
@@ -327,7 +351,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Feedback and License
 
-If OpenUU is useful to you, a Star on GitHub helps. Bug reports, platform requests (Linux, for example) and technical proposals are welcome in [Issues](https://github.com/onekb/OpenUU/issues). For security and supply-chain audit reasons, external pull requests aren't accepted (see [#5](https://github.com/onekb/OpenUU/issues/5)).
+If OpenUU is useful to you, a Star on GitHub helps. Bug reports, platform requests and technical proposals are welcome in [Issues](https://github.com/onekb/OpenUU/issues). For security and supply-chain audit reasons, external pull requests aren't accepted (see [#5](https://github.com/onekb/OpenUU/issues/5)).
 
 Released under the [MIT License](./LICENSE).
 

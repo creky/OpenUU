@@ -50,19 +50,20 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 | :--- | :--- | :--- |
 | **看到的内容** | 整块远端屏幕，缩放进一个框 | 只有你打开的窗口，原尺寸显示 |
 | **切换软件** | 先点进远控框，再在里面找软件 | 每个软件有独立的程序坞或任务栏图标，`Cmd+Tab` 直接切过去 |
-| **多台设备** | 一个远控窗口对应一块屏幕 | 多台 Mac、Windows 电脑和安卓设备的窗口放在同一块屏幕上 |
+| **多台设备** | 一个远控窗口对应一块屏幕 | 多台 Mac、Windows 电脑、Linux 电脑和安卓设备的窗口放在同一块屏幕上 |
 | **在浏览器里** | 所有画面都在一个标签页里 | 每个软件都能弹出成独立的系统窗口，或用画中画置顶 |
 
 日常用起来是这样的：
 
-- **只拉需要的那个窗口。** 从 Mac、Windows 电脑或安卓设备上拉出单个软件，摆在本地软件旁边。
+- **只拉需要的那个窗口。** 从 Mac、Windows 电脑、Linux 电脑或安卓设备上拉出单个软件，摆在本地软件旁边。
 - **macOS：独立的程序坞图标。** 每个远端软件都会出现在 `Cmd+Tab` 和调度中心里，有未读角标，点通知就能打开。
 - **Windows：独立的任务栏按钮。** 每个远端软件使用独立的 `AppUserModelID`，不会被合并到 OpenUU 名下。
+- **Linux：原生支持 X11 与 GNOME Wayland。** 基于 GTK4 + GStreamer 原生窗口呈现；X11 下通过 `XComposite` 直接抓取单窗口，GNOME Wayland 下通过 `xdg-desktop-portal` + PipeWire 与配套 GNOME Shell 扩展实现单窗口与整屏远控。
 - **浏览器：弹出窗口与画中画。** 在[网页版](https://openuu.1kb.ren/web/)里，任意软件都能弹出成独立的系统窗口，尺寸与远端窗口 1:1 一致；也可以用画中画置顶。
 - **缩放和打字都像本地软件。** 拖动窗口边缘，远端窗口实时跟着改尺寸；打字用的是你本机的输入法。
 - **剪贴板和文件跨机器互通。** 文字和图片双向同步；从公司 Mac 的访达里拖一个文件，可以直接丢进家里 Mac 上的聊天软件。
 - **单个软件的声音。** 只传这个软件的 48 kHz 立体声，可选远控期间被控端自动静音。
-- **多台设备并排。** 同时连接多台 Mac、Windows 电脑和安卓设备（含安卓多窗口应用），把它们的窗口摆在同一块屏幕上。
+- **多台设备并排。** 同时连接多台 Mac、Windows 电脑、Linux 电脑和安卓设备（含安卓多窗口应用），把它们的窗口摆在同一块屏幕上。
 
 ---
 
@@ -97,9 +98,9 @@ OpenUU 可以只传一个软件窗口。它按原尺寸出现在你的桌面上�
 
 ## 桌面端
 
-macOS 与 Windows 客户端既是控制端也是被控端，支持 10 种语言。
+macOS、Windows 与 Linux 桌面端同时包含控制端与被控端，内置 10 种界面语言。
 
-- **6 项侧边栏。** 日常使用：`远程控制`、`设备列表`、`链路检测`；配置与管理：`安全与权限`（系统权限、Windows 服务状态、信任设备）、`网络与日志`（寻址与中继配置、日志）、`设置`（语言、开机自启、画质、音频与键鼠协同、软件更新）。
+- **6 项侧边栏**（Linux 为 5 项）。日常使用：`远程控制`、`设备列表`、`链路检测`；配置与管理：`安全与权限`（系统权限、Windows 服务状态、信任设备）、`网络与日志`（寻址与中继配置、日志；Linux 合并于`设置`）、`设置`（语言、开机自启、画质、音频与键鼠协同、软件更新）。
 - **开机自启与启动后自动开启被控。** macOS 通过 `SMAppService` 注册登录项；Windows 在服务模式下切换服务启动类型，便携模式下使用最高权限的登录计划任务。另有独立开关在应用启动时自动开启被控，无人值守的电脑重启后即可连接。
 - **白话版「链路检测」。** 在不打断现有会话的前提下探测目标设备，用通俗的话说明连接路径（局域网 / P2P / 中继）、延迟、抖动、丢包、帧率节奏和画面清晰度；每台设备的检测报告单独保存。双端对比 **NAT 类型**（`锥形 NAT` / `对称型 NAT4` / `UDP 受限`）与 **公网 IPv6** 状态。一键复制 AI 提示词，用来开启路由器 IPv6 / UPnP，或为 `Clash / Mihomo / Surge / Sing-box / v2rayN` 添加 `DIRECT` 直连与 Fake-IP 绕过规则。
 - **Windows `SYSTEM` 服务与锁屏控制。** 可选的 `OpenUUService` 以 `NT AUTHORITY\SYSTEM` 身份运行被控端，开机即启动，并在 `Win+L` 锁屏和 UAC 弹窗之间自动跟随输入桌面，可以远程唤醒锁屏并输入密码或 PIN。可在安装向导或 **设置** 中安装。
@@ -108,8 +109,8 @@ macOS 与 Windows 客户端既是控制端也是被控端，支持 10 种语言�
 
 ## 快速上手
 
-1. **在被控设备上开启「允许控制」**（Mac、Windows 电脑或安卓设备）。macOS 首次使用时授予**屏幕录制**和**辅助功能**权限；Windows 无需额外设置。
-2. **在控制端发起连接。** 使用原生 OpenUU 客户端（Mac、Windows、iOS、Android），或在浏览器打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)。控制端不用安装任何东西；被控设备仍需安装 OpenUU。
+1. **在被控设备上开启「允许控制」**（Mac、Windows 电脑、Linux 电脑或安卓设备）。macOS 首次使用时授予**屏幕录制**和**辅助功能**权限；Windows 无需额外设置。Linux 的 X11 开箱即用；GNOME Wayland 通过系统「屏幕共享」门户授权，单窗口模式另需可选的配套 GNOME Shell 扩展。
+2. **在控制端发起连接。** 使用原生 OpenUU 客户端（Mac、Windows、Linux、iOS 或 Android），或在浏览器打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/)。控制端不用安装任何东西；被控设备仍需安装 OpenUU。
    - **同一局域网**：选择自动发现的设备，输入访问密码。
    - **跨公网**：输入被控端显示的 9 位设备码和访问密码，或粘贴 `openuu://` 连接串。
 3. **打开单个软件窗口或整屏桌面。** 已信任的设备再次连接时无需输入密码。
@@ -124,7 +125,7 @@ macOS 与 Windows 客户端既是控制端也是被控端，支持 10 种语言�
 
 | 平台 | 角色 | 安装包 / 入口 | 系统要求 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | 控制端 & 被控端 | `OpenUU-*-macOS-arm64.dmg` | macOS 14.0+；支持窗口独立远程、整屏桌面、开机自启与启动后自动开启被控 |
+| **macOS（Apple Silicon 与 Intel）** | 控制端 & 被控端 | `OpenUU-*-macOS-arm64.dmg`（Apple Silicon）<br />`OpenUU-*-macOS-x86_64.dmg`（Intel） | macOS 14.0+；支持窗口独立远程、整屏桌面、开机自启与启动后自动开启被控 |
 | **Windows (64 位)** | 控制端 & 被控端 | `OpenUU-*-Windows-x64-Setup.exe`（安装版）<br />`OpenUU-*-Windows-x64.zip`（便携版） | Windows 10 / 11 64 位；可选安装 `SYSTEM` 后台服务（锁屏解锁、UAC 控制），服务与便携模式均支持开机自启与启动后自动开启被控 |
 | **Linux (X11 & Wayland)** | 控制端 & 被控端 | `OpenUU-*-Linux-amd64.deb` / `arm64.deb`<br />`OpenUU-*-Linux-*.tar.gz` | Linux Mint 22.3+（X11）与 Ubuntu 24.04 / 26.04+（GNOME Wayland）；X11 原生支持 `XComposite` 单窗与整屏，Wayland 支持标准 `xdg-desktop-portal` 整屏及配套 GNOME 单窗增强扩展 |
 | **Android** | 控制端 & 被控端 | `OpenUU-*-Android-arm64.apk` | Android 8.0+（`arm64-v8a`）；被控端提供基础（整屏）与多窗口（按应用）两种模式 |
@@ -158,6 +159,29 @@ xattr -cr /Applications/OpenUU.app
 </details>
 
 <details>
+<summary><b>Linux：<code>.deb</code> 安装包与 <code>.tar.gz</code> 便携版（X11 与 GNOME Wayland）</b></summary>
+
+<br />
+
+Ubuntu、Debian、Linux Mint 上安装 `.deb`（ARM64 机器请用 `OpenUU-*-Linux-arm64.deb`），然后在应用菜单中打开 **OpenUU**：
+
+```bash
+sudo apt install ./OpenUU-*-Linux-amd64.deb
+```
+
+其他发行版可解压便携版（ARM64 请用 `OpenUU-*-Linux-arm64.tar.gz`），直接运行其中的程序：
+
+```bash
+mkdir openuu && tar -xzf OpenUU-*-Linux-x86_64.tar.gz -C openuu
+./openuu/bin/openuu
+```
+
+- **X11**：窗口独立远程（基于 `XComposite`）与整屏桌面开箱即用。
+- **GNOME Wayland**：整屏桌面通过 `xdg-desktop-portal` + PipeWire 实现，首次使用时 GNOME 会请你选择要共享的屏幕。窗口独立远程依赖随包附带的配套 GNOME Shell 扩展，OpenUU 会自动安装并启用；如果 GNOME Shell 尚未加载，注销并重新登录一次即可。
+
+</details>
+
+<details>
 <summary><b>Android：「安装未知应用」提示</b></summary>
 
 <br />
@@ -183,7 +207,7 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
   <img src="./docs/images/web-client-zh.png" alt="OpenUU 浏览器网页客户端：WebRTC P2P 直连会话与弹出的独立软件窗口" width="100%" />
 </p>
 
-- **控制端什么都不用装。** 在借来的电脑、受公司管控的电脑、Linux、ChromeOS 或 Intel Mac 上打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) 就能远控，关掉标签页即断开。被连接的电脑仍需运行原生 OpenUU 被控端。
+- **控制端什么都不用装。** 在借来的电脑、受公司管控的电脑或 ChromeOS 上打开 [openuu.1kb.ren/web](https://openuu.1kb.ren/web/) 就能远控，关掉标签页即断开。被连接的电脑仍需运行原生 OpenUU 被控端。
 - **WebRTC P2P 直连。** 浏览器先通过现有的信令和中继节点完成鉴权，再把画面和键鼠切换到 WebRTC UDP 直连。局域网、IPv6 和大多数家庭宽带下不占中继流量；双对称 NAT 下继续走加密中继。
 - **弹出窗口、画中画与 PWA。** 任意软件或整屏桌面都能拆成独立的系统窗口，尺寸与远端一致，拖边实时同步缩放。可用 Document Picture-in-Picture 置顶（Chrome / Edge 116+），也可以安装为 PWA，去掉地址栏。
 - **硬件解码与完整输入。** WebCodecs H.264 与 HEVC（不支持时自动回退 H.264），立体声音频与被控端静音，中文输入法直接打字，剪贴板同步，拖拽传文件，以及快捷键栏（`⌘W`、`⌘C`、`⌘V`、`⌘Tab`、`⌘Space`、`Esc`）。
@@ -196,8 +220,8 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 - **五层连接兜底。** 同一局域网内自动发现设备。跨公网时依次尝试 **局域网 QUIC → 公网 IPv6 / 端口映射 → STUN / UDP 打洞（网页端为 WebRTC P2P）→ 自建中继 → 公共中继**，保留可用路径中最快的一条。局域网地址直接从系统网卡读取，开着 Clash、Surge 等 TUN / VPN 代理也不会被遮住。
 - **不需要自己的服务器。** 无需注册账号，默认通过公共寻址与中继节点即可跨网连接；网页版复用同一套节点，不需要额外的 TURN 或信令服务器。如果希望全部跑在自己的基础设施上，两项服务都可以[自建](#自建私有节点)。
 - **手机端触控工作台。** iOS、Android 与手机浏览器上的 Snug 风格触控工作台，被控端在原物理屏就地适配窗口。详见[手机端](#手机端snug-风格触控工作台)。
-- **跨系统快捷键。** macOS 与 Windows 之间自动映射 `Ctrl` 与 `⌘ Command`。
-- **10 种语言，稳定版与测试版通道。** 四个原生客户端和官网支持简体中文、繁体中文、英语、日语、韩语、德语、西班牙语、法语、葡萄牙语（巴西）和俄语，切换无需重启。网页版支持简体中文和英语。可在设置中选择 **稳定版** 或 **测试版（Beta）** 更新通道。
+- **跨系统快捷键。** macOS、Windows 与 Linux 之间自动映射 `Ctrl` 与 `⌘ Command`。
+- **10 种语言，稳定版与测试版通道。** 五个原生客户端（macOS、Windows、Linux、Android 与 iOS）和官网支持简体中文、繁体中文、英语、日语、韩语、德语、西班牙语、法语、葡萄牙语（巴西）和俄语，切换无需重启。网页版支持简体中文和英语。可在设置中选择 **稳定版** 或 **测试版（Beta）** 更新通道。
 - **端到端安全。** TLS 1.3 + Ed25519 信道绑定鉴权、零知识密码证明（浏览器里走 WebRTC DTLS）、连续输错密码自动封禁、信任设备白名单，以及可选的虚拟副屏隔离。
 
 ---
@@ -216,11 +240,11 @@ OpenUU 默认使用公共节点，开箱即可跨公网连接，不需要先准�
 ## 常见问题
 
 - **用网页版时，被控电脑还需要安装 OpenUU 吗？**
-  需要。网页版只是控制端。被连接的 Mac、Windows 电脑或安卓设备必须运行 OpenUU 并开启被控模式（WebRTC P2P 直连升级需要 v0.8.0 及以上）。
+  需要。网页版只是控制端。被连接的 Mac、Windows 电脑、Linux 电脑或安卓设备必须运行 OpenUU 并开启被控模式（WebRTC P2P 直连升级需要 v0.8.0 及以上）。
 - **安卓被控端能单独传某个应用吗？**
   可以，在被控端的多窗口模式下，每个应用都作为独立窗口传输。基础模式传输整块屏幕。
-- **我用 Linux、ChromeOS 或 Intel Mac，能用什么？**
-  用[网页版](https://openuu.1kb.ren/web/)作为控制端。原生 macOS 安装包目前面向 Apple Silicon（`arm64`）；Intel Mac 与 Linux 桌面端的需求在 Issues 中跟踪。
+- **我用 Linux、Intel Mac 或 ChromeOS，能用什么？**
+  Linux 和 Intel Mac 都已在 [GitHub Releases](https://github.com/onekb/OpenUU/releases/latest) 提供原生控制端与被控端：Linux 提供 `amd64` / `arm64` 的 `.deb` 安装包和 `.tar.gz` 便携版（支持 X11 与 GNOME Wayland），Intel Mac 使用 `OpenUU-*-macOS-x86_64.dmg`。ChromeOS，或任何不想安装软件的电脑，可以用[网页版](https://openuu.1kb.ren/web/)作为控制端。
 - **开了 Clash / Surge 的 TUN 模式后，局域网连接走了中继。**
   把控制端和被控端都升级到 **v0.8.0 及以上**，新版本直接读取物理网卡，不再依赖 TUN 的默认路由。macOS 上还要在 **本地网络** 权限中允许 OpenUU。
 - **怎么试用测试版，或者切回稳定版？**
@@ -327,7 +351,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## 反馈与开源协议
 
-如果 OpenUU 对你有用，欢迎在 GitHub 点个 Star。问题反馈、新平台需求（比如 Linux）和技术建议，请提交 [Issue](https://github.com/onekb/OpenUU/issues)。出于安全与供应链审计考虑，本仓库不接受外部 Pull Request（详见 [#5](https://github.com/onekb/OpenUU/issues/5)）。
+如果 OpenUU 对你有用，欢迎在 GitHub 点个 Star。问题反馈、新平台适配需求和技术建议，请提交 [Issue](https://github.com/onekb/OpenUU/issues)。出于安全与供应链审计考虑，本仓库不接受外部 Pull Request（详见 [#5](https://github.com/onekb/OpenUU/issues/5)）。
 
 本项目基于 [MIT License](./LICENSE) 发布。
 

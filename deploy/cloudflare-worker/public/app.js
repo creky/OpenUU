@@ -601,6 +601,16 @@
 
   // 3. Auto-detect visitor OS for the primary download button
   let detectedOS = "macos";
+  let isArmLinux = false;
+  // Browsers on Apple Silicon still report "MacIntel", so the Apple Silicon .dmg stays
+  // primary unless User-Agent Client Hints explicitly report an x86 CPU.
+  let isIntelMac = false;
+
+  function heroDownloadRole() {
+    if (detectedOS === "linux" && isArmLinux) return "linux-arm64";
+    if (detectedOS === "macos" && isIntelMac) return "macos-intel";
+    return detectedOS;
+  }
 
   function renderOSButtons() {
     document.querySelectorAll(".dl-box[data-os]").forEach((box) => {
@@ -619,8 +629,9 @@
     const heroLabel = document.getElementById("hero-dl-label");
     if (heroBtn && heroLabel) {
       heroLabel.textContent = t(`hero.dl.${detectedOS}`);
-      heroBtn.setAttribute("data-dl-role", detectedOS);
-      const target = document.querySelector(`a[data-dl-link="${detectedOS}"]`);
+      const dlRole = heroDownloadRole();
+      heroBtn.setAttribute("data-dl-role", dlRole);
+      const target = document.querySelector(`a[data-dl-link="${dlRole}"]`);
       if (target) heroBtn.href = target.href;
     }
 
@@ -631,7 +642,8 @@
     const heroMoreLink = document.getElementById("hero-more-link");
     if (heroMoreLink) {
       if (detectedOS === "web") heroMoreLink.textContent = t("hero.more.web");
-      else if (detectedOS === "macos" || detectedOS === "windows") heroMoreLink.textContent = t("hero.more.desktop");
+      else if (detectedOS === "macos" || detectedOS === "windows" || detectedOS === "linux")
+        heroMoreLink.textContent = t("hero.more.desktop");
       else heroMoreLink.textContent = t("hero.more.mobile");
     }
   }
@@ -646,16 +658,40 @@
     const isChromeOS = /CrOS/i.test(ua) || /Chrome OS/i.test(platform);
     const isWindows = /Win/i.test(platform) || /Windows NT/i.test(ua);
     const isMac = /Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(ua);
+    const isLinux =
+      !isAndroid &&
+      !isChromeOS &&
+      (/Linux|X11/i.test(platform) || /Linux|X11|Ubuntu|Debian|Fedora|Mint/i.test(ua));
+    isArmLinux = isLinux && /\b(aarch64|arm64)\b/i.test(`${ua} ${platform}`);
 
-    // Linux, ChromeOS and anything unrecognised get the zero-install Web client.
+    // ChromeOS and anything unrecognised get the zero-install Web client.
     if (isAndroid) detectedOS = "android";
     else if (isIOS) detectedOS = "ios";
     else if (isChromeOS) detectedOS = "web";
     else if (isWindows) detectedOS = "windows";
     else if (isMac) detectedOS = "macos";
+    else if (isLinux) detectedOS = "linux";
     else detectedOS = "web";
 
     renderOSButtons();
+    refineArchitecture();
+  }
+
+  // Chromium freezes the UA string to x86_64 on Linux and Intel on macOS, so ask
+  // User-Agent Client Hints for the real CPU architecture where available.
+  function refineArchitecture() {
+    const uad = navigator.userAgentData;
+    if (detectedOS !== "linux" && detectedOS !== "macos") return;
+    if (!uad || typeof uad.getHighEntropyValues !== "function") return;
+    uad
+      .getHighEntropyValues(["architecture"])
+      .then(({ architecture }) => {
+        if (!architecture) return;
+        if (detectedOS === "linux") isArmLinux = architecture === "arm";
+        else isIntelMac = architecture === "x86";
+        renderOSButtons();
+      })
+      .catch(() => {});
   }
 
   // 4. Windows build can lag behind other platforms; say so on the card.
@@ -1030,12 +1066,21 @@
     }
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const map = {
-      macos: assets.find((a) => /\.dmg$/i.test(a.name)),
+      macos:
+        assets.find((a) => /macos.*arm64\.dmg$/i.test(a.name)) ||
+        assets.find((a) => /\.dmg$/i.test(a.name)),
+      "macos-intel": assets.find((a) => /macos.*(x86_64|intel|x64)\.dmg$/i.test(a.name)),
       windows:
         assets.find((a) => /windows.*setup\.exe$/i.test(a.name)) ||
         assets.find((a) => /windows.*\.(exe|msi)$/i.test(a.name)) ||
         assets.find((a) => /windows.*\.zip$/i.test(a.name)),
       "windows-zip": assets.find((a) => /windows.*\.zip$/i.test(a.name)),
+      linux:
+        assets.find((a) => /linux.*(amd64|x86_64).*\.deb$/i.test(a.name)) ||
+        assets.find((a) => /linux.*\.deb$/i.test(a.name)),
+      "linux-arm64": assets.find((a) => /linux.*(arm64|aarch64).*\.deb$/i.test(a.name)),
+      "linux-tar": assets.find((a) => /linux.*(x86_64|amd64).*\.tar\.gz$/i.test(a.name)),
+      "linux-arm64-tar": assets.find((a) => /linux.*(arm64|aarch64).*\.tar\.gz$/i.test(a.name)),
       android: assets.find((a) => /\.apk$/i.test(a.name)),
       ios: assets.find((a) => /\.ipa$/i.test(a.name)),
       "web-zip": assets.find((a) => /web-client.*\.zip$/i.test(a.name)),
