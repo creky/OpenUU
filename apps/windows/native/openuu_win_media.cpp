@@ -481,9 +481,13 @@ struct OpenUUDxgiCapturer {
     ComPtr<ID3D11Texture2D> stagingTex;
     int32_t screenW = 0;
     int32_t screenH = 0;
+    int32_t lastDstW = 0;
+    int32_t lastDstH = 0;
     bool dxgiValid = false;
+    bool stagingValid = false;
     bool formatMismatchPermanent = false;
     bool forceInitialFrame = true;
+    ULONGLONG reinitCooldownMs = 500;
     ULONGLONG lastReinitAttemptTick = 0;
     ULONGLONG lastDesktopCheckTick = 0;
 };
@@ -577,6 +581,7 @@ int32_t sync_current_thread_to_input_desktop_impl(std::wstring *out_name) {
 void reset_dxgi_state(OpenUUDxgiCapturer *cap) {
     if (!cap) return;
     cap->dxgiValid = false;
+    cap->stagingValid = false;
     cap->duplication.Reset();
     cap->stagingTex.Reset();
     cap->context.Reset();
@@ -589,31 +594,80 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
     cap->lastReinitAttemptTick = GetTickCount64();
     query_physical_screen_size(&cap->screenW, &cap->screenH);
 
+    // On Optimus / hybrid-GPU laptops (e.g. Intel iGPU + NVIDIA dGPU), D3D11CreateDevice(nullptr, ...)
+    // may pick the discrete GPU which has zero display outputs attached or returns DXGI_ERROR_UNSUPPORTED
+    // on DuplicateOutput. Enumerate adapters via IDXGIFactory1 to find the adapter that actually drives the
+    // primary desktop monitor (0, 0) and create the D3D11 device directly on that adapter!
+    ComPtr<IDXGIAdapter1> chosenAdapter;
+    ComPtr<IDXGIOutput> chosenOutput;
+    ComPtr<IDXGIFactory1> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(factory.GetAddressOf()))) && factory) {
+        ComPtr<IDXGIAdapter1> fallbackAdapter;
+        ComPtr<IDXGIOutput> fallbackOutput;
+        for (UINT aIdx = 0; ; ++aIdx) {
+            ComPtr<IDXGIAdapter1> candAdapter;
+            if (factory->EnumAdapters1(aIdx, &candAdapter) == DXGI_ERROR_NOT_FOUND || !candAdapter) {
+                break;
+            }
+            for (UINT oIdx = 0; ; ++oIdx) {
+                ComPtr<IDXGIOutput> candOutput;
+                if (candAdapter->EnumOutputs(oIdx, &candOutput) == DXGI_ERROR_NOT_FOUND || !candOutput) {
+                    break;
+                }
+                DXGI_OUTPUT_DESC oDesc = {};
+                if (SUCCEEDED(candOutput->GetDesc(&oDesc)) && oDesc.AttachedToDesktop) {
+                    if (oDesc.DesktopCoordinates.left == 0 && oDesc.DesktopCoordinates.top == 0) {
+                        chosenAdapter = candAdapter;
+                        chosenOutput = candOutput;
+                        break;
+                    }
+                    if (!fallbackOutput) {
+                        fallbackAdapter = candAdapter;
+                        fallbackOutput = candOutput;
+                    }
+                }
+            }
+            if (chosenOutput) break;
+        }
+        if (!chosenOutput && fallbackOutput) {
+            chosenAdapter = fallbackAdapter;
+            chosenOutput = fallbackOutput;
+        }
+    }
+
     D3D_FEATURE_LEVEL featureLevels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     D3D_FEATURE_LEVEL actualLevel = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(
-            nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
-            nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            featureLevels,
-            2,
-            D3D11_SDK_VERSION,
-            &cap->device,
-            &actualLevel,
-            &cap->context))) {
+    HRESULT devHr = D3D11CreateDevice(
+        chosenAdapter.Get(),
+        chosenAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        featureLevels,
+        2,
+        D3D11_SDK_VERSION,
+        &cap->device,
+        &actualLevel,
+        &cap->context
+    );
+    if (FAILED(devHr)) {
         reset_dxgi_state(cap);
         return false;
     }
 
-    ComPtr<IDXGIDevice> dxgiDevice;
-    ComPtr<IDXGIAdapter> adapter;
-    ComPtr<IDXGIOutput> output;
+    ComPtr<IDXGIOutput> output = chosenOutput;
+    if (!output) {
+        ComPtr<IDXGIDevice> dxgiDevice;
+        ComPtr<IDXGIAdapter> adapter;
+        if (FAILED(cap->device.As(&dxgiDevice)) ||
+            FAILED(dxgiDevice->GetAdapter(&adapter)) ||
+            FAILED(adapter->EnumOutputs(0, &output))) {
+            reset_dxgi_state(cap);
+            return false;
+        }
+    }
+
     ComPtr<IDXGIOutput1> output1;
-    if (FAILED(cap->device.As(&dxgiDevice)) ||
-        FAILED(dxgiDevice->GetAdapter(&adapter)) ||
-        FAILED(adapter->EnumOutputs(0, &output)) ||
-        FAILED(output.As(&output1))) {
+    if (FAILED(output.As(&output1)) || !output1) {
         reset_dxgi_state(cap);
         return false;
     }
@@ -628,10 +682,13 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
         }
     }
 
-    if (FAILED(output1->DuplicateOutput(cap->device.Get(), &cap->duplication)) || !cap->duplication) {
+    HRESULT dupHr = output1->DuplicateOutput(cap->device.Get(), &cap->duplication);
+    if (FAILED(dupHr) || !cap->duplication) {
+        cap->reinitCooldownMs = (dupHr == DXGI_ERROR_UNSUPPORTED || dupHr == E_ACCESSDENIED) ? 3000 : 800;
         reset_dxgi_state(cap);
         return false;
     }
+    cap->reinitCooldownMs = 500;
 
     D3D11_TEXTURE2D_DESC texDesc = {};
     texDesc.Width = static_cast<UINT>(cap->screenW);
@@ -1862,8 +1919,14 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
         }
     }
 
+    // If output dimensions changed (e.g. dynamic quality tier / bitrate scaling right after stream start),
+    // force an immediate full frame into out_bgra even if the desktop itself is completely static!
+    if (dst_width != cap->lastDstW || dst_height != cap->lastDstH) {
+        cap->forceInitialFrame = true;
+    }
+
     // Automatically recover DXGI Desktop Duplication after transient ACCESS_LOST / desktop transitions.
-    if (!cap->dxgiValid && !cap->formatMismatchPermanent && (nowTick - cap->lastReinitAttemptTick >= 500)) {
+    if (!cap->dxgiValid && !cap->formatMismatchPermanent && (nowTick - cap->lastReinitAttemptTick >= cap->reinitCooldownMs)) {
         init_dxgi_duplication(cap);
     }
 
@@ -1875,9 +1938,32 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
             if (!cap->forceInitialFrame) {
                 return 0; // Desktop unchanged
             }
+            cap->forceInitialFrame = false;
+            if (cap->stagingValid && cap->context) {
+                D3D11_MAPPED_SUBRESOURCE mapped = {};
+                if (SUCCEEDED(cap->context->Map(cap->stagingTex.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+                    const uint8_t *srcBase = static_cast<const uint8_t *>(mapped.pData);
+                    resample_bgra_area_bilinear(
+                        srcBase,
+                        static_cast<int32_t>(mapped.RowPitch),
+                        cap->screenW,
+                        cap->screenH,
+                        out_bgra,
+                        targetStride,
+                        dst_width,
+                        dst_height
+                    );
+                    cap->context->Unmap(cap->stagingTex.Get(), 0);
+                    cap->lastDstW = dst_width;
+                    cap->lastDstH = dst_height;
+                    if (out_frame_hash) {
+                        *out_frame_hash = compute_bgra_fast_hash(out_bgra, dst_width, dst_height, targetStride);
+                    }
+                    return 1;
+                }
+            }
             // Right after desktop switch or DXGI re-init, the new desktop (e.g. static LogonUI) may have
             // finished painting before DuplicateOutput attached; fall through once to GDI BitBlt to grab it.
-            cap->forceInitialFrame = false;
         } else if (SUCCEEDED(hr) && desktopRes) {
             // Note: On initial AcquireNextFrame, LastPresentTime == 0 indicates a cursor-only update with an empty
             // black desktop texture; release and fall through to GDI BitBlt so Frame #0 is immediately crisp & colorful.
@@ -1924,7 +2010,10 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
                 } else if (sizeChanged) {
                     init_dxgi_duplication(cap);
                 } else if (copied) {
+                    cap->stagingValid = true;
                     cap->forceInitialFrame = false;
+                    cap->lastDstW = dst_width;
+                    cap->lastDstH = dst_height;
                     if (out_frame_hash) {
                         *out_frame_hash = compute_bgra_fast_hash(out_bgra, dst_width, dst_height, targetStride);
                     }
@@ -1986,6 +2075,8 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
             if (out_frame_hash) {
                 *out_frame_hash = compute_bgra_fast_hash(out_bgra, dst_width, dst_height, targetStride);
             }
+            cap->lastDstW = dst_width;
+            cap->lastDstH = dst_height;
             rc = 1;
         }
         SelectObject(memDC, old);

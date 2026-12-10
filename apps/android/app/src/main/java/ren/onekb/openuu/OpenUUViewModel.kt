@@ -279,6 +279,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private var lastCanvasDensityScale: Float = 2.75f
     private var lastCanvasIsTablet: Boolean = false
     private var lastSentViewportKey: String = ""
+    private var pendingFullDesktopSelect: Boolean = false
 
     private val _manualFullscreen = MutableStateFlow(false)
     val manualFullscreen: StateFlow<Boolean> = _manualFullscreen.asStateFlow()
@@ -918,6 +919,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         knownNormalWindowIds.clear()
         hadPriorTopology = false
         userPausedAtLauncher = false
+        pendingFullDesktopSelect = false
         windowHistory.clear()
         windowNoticeSeq++
         _windowSwitchNotice.value = null
@@ -1117,28 +1119,40 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         _remoteApps.value.firstOrNull { it.bundleId == bundleId }?.let { app ->
             _currentFontZoomOffset.value = app.zoomSteps
         }
+        val isFullDesktopReq = bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID
+        if (isFullDesktopReq) {
+            pendingFullDesktopSelect = true
+        } else {
+            pendingFullDesktopSelect = false
+        }
         val hadActive = activeWindowIdAtomic != 0
         if (!hadActive) {
+            _videoTelemetry.value = VideoTelemetry()
             videoDecoder.resetStream()
             activeWindowIdAtomic = 0
             _selectedWindowId.value = 0
         }
         syncStreamQualityToHost(force = true)
-        if (bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID) {
-            OpenUUNativeBridge.nativeSendMobileViewport(
-                runtimeHandle,
-                false,
-                0f,
-                0f,
-                lastCanvasDensityScale,
-                0,
-                if (lastCanvasIsTablet) "tablet" else "phone",
-                0,
-                0,
-                false,
-                0
-            )
-            lastSentViewportKey = "disabled"
+        if (isFullDesktopReq) {
+            if (_normalWindows.value.any { it.windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID }) {
+                selectRemoteWindow(OpenUUConstants.FULL_DESKTOP_WINDOW_ID)
+            } else {
+                val disabledKey = "disabled:w=${OpenUUConstants.FULL_DESKTOP_WINDOW_ID}"
+                OpenUUNativeBridge.nativeSendMobileViewport(
+                    runtimeHandle,
+                    false,
+                    0f,
+                    0f,
+                    lastCanvasDensityScale,
+                    0,
+                    if (lastCanvasIsTablet) "tablet" else "phone",
+                    OpenUUConstants.FULL_DESKTOP_WINDOW_ID,
+                    0,
+                    false,
+                    0
+                )
+                lastSentViewportKey = disabledKey
+            }
         } else {
             syncMobileViewportToHost(force = true, targetWindowOverride = windowId)
         }
@@ -1161,11 +1175,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun openFullDesktop() {
-        openRemoteApp(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, L10n.t("device.mac_full_desktop"))
+        openRemoteApp(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, L10n.t("device.full_desktop"))
     }
 
     fun selectRemoteWindow(windowId: Int) {
         userPausedAtLauncher = false
+        if (windowId != 0) {
+            pendingFullDesktopSelect = false
+        }
         val prev = activeWindowIdAtomic
         if (windowId == prev && !_showAppLauncher.value) {
             recomputeWindowBuckets(_remoteWindows.value, windowId)
@@ -1179,6 +1196,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         activeWindowIdAtomic = windowId
         _selectedWindowId.value = windowId
         _showAppLauncher.value = false
+        _videoTelemetry.value = VideoTelemetry()
         videoDecoder.resetStream()
         if (windowId != 0) {
             drainPendingFramesInto(windowId, videoDecoder)
@@ -1222,6 +1240,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                 activeWindowIdAtomic = match.windowId
                 _selectedWindowId.value = match.windowId
                 _showAppLauncher.value = false
+                _videoTelemetry.value = VideoTelemetry()
                 videoDecoder.resetStream()
                 drainPendingFramesInto(match.windowId, videoDecoder)
                 recomputeWindowBuckets(_remoteWindows.value, match.windowId)
@@ -1251,11 +1270,13 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             windowHistory.addLast(prev)
         }
         userPausedAtLauncher = true
+        pendingFullDesktopSelect = false
         dragTargetWindowId = 0
         activeWindowIdAtomic = 0
         _selectedWindowId.value = 0
         _showAppLauncher.value = true
         _manualFullscreen.value = false
+        _videoTelemetry.value = VideoTelemetry()
         videoDecoder.resetStream()
         recomputeWindowBuckets(_remoteWindows.value, 0)
         refreshRemoteApps()
@@ -1516,7 +1537,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun forceRestoreAllHostWindows() {
         val handle = runtimeHandle
         if (handle == 0L || !_connectionPhase.value.isConnected || isRemoteAndroidHost()) return
-        lastSentViewportKey = "disabled"
+        val curWin = _selectedWindowId.value
+        lastSentViewportKey = "disabled:w=$curWin"
         OpenUUNativeBridge.nativeSendMobileViewport(
             handle,
             false,
@@ -1525,7 +1547,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             lastCanvasDensityScale,
             0,
             if (lastCanvasIsTablet) "tablet" else "phone",
-            0,
+            curWin,
             0,
             false,
             0,
@@ -1661,8 +1683,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val graceSecs = _disconnectGracePreset.value.seconds
 
         if (!shouldEnable) {
-            if (force || lastSentViewportKey != "disabled") {
-                lastSentViewportKey = "disabled"
+            val disabledKey = "disabled:w=$targetWin"
+            if (force || lastSentViewportKey != disabledKey) {
+                lastSentViewportKey = disabledKey
                 OpenUUNativeBridge.nativeSendMobileViewport(
                     handle,
                     false,
@@ -1671,7 +1694,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     dpr,
                     0,
                     deviceKind,
-                    0,
+                    targetWin,
                     0,
                     false,
                     0,
@@ -2390,7 +2413,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                     }
 
                     val curSelected = _selectedWindowId.value
-                    if (hadPrior && newlyOpened.isNotEmpty()) {
+                    val fullDesktopItem = normals.firstOrNull { it.windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID }
+                    if (pendingFullDesktopSelect && fullDesktopItem != null) {
+                        pendingFullDesktopSelect = false
+                        userPausedAtLauncher = false
+                        if (curSelected != 0 && curSelected != fullDesktopItem.windowId && normals.any { it.windowId == curSelected }) {
+                            windowHistory.remove(curSelected)
+                            windowHistory.addLast(curSelected)
+                        }
+                        selectRemoteWindow(fullDesktopItem.windowId)
+                        _proactiveTabRevealTick.value = _proactiveTabRevealTick.value + 1L
+                    } else if (hadPrior && newlyOpened.isNotEmpty()) {
                         userPausedAtLauncher = false
                         val targetNew = newlyOpened.last()
                         if (curSelected != 0 && curSelected != targetNew.windowId && normals.any { it.windowId == curSelected }) {

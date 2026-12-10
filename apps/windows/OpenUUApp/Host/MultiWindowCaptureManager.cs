@@ -42,6 +42,9 @@ public sealed class MultiWindowCaptureManager : IDisposable
     private DispatcherTimer? _pollTimer;
     private CancellationTokenSource? _fastSyncCts;
     private ulong _interactionSeq;
+    private long _mobileSessionOrderSeq;
+
+    public long MobileSessionOrderSeq => Interlocked.Read(ref _mobileSessionOrderSeq);
 
     private bool _dynamicResolutionEnabled = true;
     private int _targetFps = 45;
@@ -134,6 +137,25 @@ public sealed class MultiWindowCaptureManager : IDisposable
         ApplyMobileWindowPauseState();
     }
 
+    public void OnMobileViewportTargetReceived(bool enabled, uint targetWindowId)
+    {
+        if (targetWindowId != 0)
+        {
+            SetMobileActiveWindow(targetWindowId);
+            return;
+        }
+        if (enabled && _engines.Count == 0)
+        {
+            // Initial connect handshake before any app/desktop is opened: mark session as mobile.
+            SetMobileActiveWindow(0);
+            return;
+        }
+        if (_isSharingFullDesktop && (_mobileActiveWindowId ?? 0) == 0)
+        {
+            SetMobileActiveWindow(FullDesktopWindowId);
+        }
+    }
+
     private void ApplyMobileWindowPauseState()
     {
         if (_mobileActiveWindowId is not uint activeId)
@@ -166,6 +188,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
     public void AddSharedApp(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return;
+        Interlocked.Increment(ref _mobileSessionOrderSeq);
         if (appId == FullDesktopBundleId)
         {
             StartFullDesktopSharing();

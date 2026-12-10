@@ -130,6 +130,20 @@ final class MultiWindowCaptureManager {
         applyMobileWindowPauseState()
     }
 
+    func onMobileViewportTargetReceived(enabled: Bool, targetWindowID: UInt32) {
+        if targetWindowID != 0 {
+            setMobileActiveWindow(targetWindowID)
+            return
+        }
+        if enabled && engines.isEmpty {
+            setMobileActiveWindow(0)
+            return
+        }
+        if isSharingFullDesktop && (mobileActiveWindowID ?? 0) == 0 {
+            setMobileActiveWindow(Self.fullDesktopWindowID)
+        }
+    }
+
     private func applyMobileWindowPauseState() {
         guard let activeID = mobileActiveWindowID else {
             for engine in engines.values {

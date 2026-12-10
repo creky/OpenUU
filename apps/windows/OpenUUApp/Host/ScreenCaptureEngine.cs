@@ -414,6 +414,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         byte[] annexBBuf = new byte[8 * 1024 * 1024]; // 8 MiB max single compressed frame
         ulong lastHash = 0;
         long sentFramesAfterStart = 0;
+        bool hasValidBgraForActiveSize = false;
         var sw = Stopwatch.StartNew();
         long lastSentTickMs = 0;
         long lastSecureDeskWarnMs = -60_000;
@@ -511,6 +512,10 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                         OpenUUNativeMethods.openuu_encoder_destroy(encoder);
                         encoder = IntPtr.Zero;
                     }
+                    if (dims.EncW != activeEncW || dims.EncH != activeEncH)
+                    {
+                        hasValidBgraForActiveSize = false;
+                    }
                     activeEncW = dims.EncW;
                     activeEncH = dims.EncH;
                     activeFps = effFps;
@@ -597,6 +602,10 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                     ct.WaitHandle.WaitOne(50);
                     continue;
                 }
+                if (capRc == 1)
+                {
+                    hasValidBgraForActiveSize = true;
+                }
                 if (wasCaptureBlocked && capRc == 1)
                 {
                     wasCaptureBlocked = false;
@@ -615,9 +624,9 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                                    isSameContent &&
                                    (frameStartMs - lastSentTickMs < idleHoldMs);
 
-                // Note: If DXGI AcquireNextFrame returned 0 (desktop unchanged) during initial warmup or keep-fresh,
-                // bgraBuf already holds the latest valid desktop frame from Frame #0, so allow encoding that tiny skip P-frame!
-                bool hasValidPixels = capRc == 1 || (capRc == 0 && sentFramesAfterStart > 0);
+                // Note: If DXGI AcquireNextFrame returned 0 (desktop unchanged) during initial warmup, keyframe request,
+                // or keep-fresh, bgraBuf already holds the latest valid desktop frame at activeEncW x activeEncH, so encode it!
+                bool hasValidPixels = capRc == 1 || (capRc == 0 && hasValidBgraForActiveSize);
                 if (hasValidPixels && !isUnchanged)
                 {
                     if (wantForceIdr)

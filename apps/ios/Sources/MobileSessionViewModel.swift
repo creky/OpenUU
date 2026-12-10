@@ -443,6 +443,7 @@ final class MobileSessionViewModel: ObservableObject {
     private var stableLandscapeCanvasSize: CGSize = .zero
     private var activeCanvasIsLandscape: Bool = false
     private var lastSentViewportKey: String = ""
+    private var pendingFullDesktopSelect: Bool = false
     private var discoveryTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
     private nonisolated(unsafe) var pasteboardObservers: [NSObjectProtocol] = []
@@ -726,6 +727,7 @@ final class MobileSessionViewModel: ObservableObject {
         knownNormalWindowIDs.removeAll()
         hadPriorTopology = false
         userPausedAtLauncherBox.value = false
+        pendingFullDesktopSelect = false
         windowHistory.removeAll()
         windowNoticeTask?.cancel()
         windowNoticeTask = nil
@@ -1006,12 +1008,14 @@ final class MobileSessionViewModel: ObservableObject {
 
     func forceRestoreAllHostWindows() {
         guard phase.isConnected, !isRemoteAndroidHost else { return }
-        lastSentViewportKey = "disabled"
+        let curWin = selectedWindowID
+        lastSentViewportKey = "disabled:w=\(curWin)"
         bridge.sendMobileViewport(
             enabled: false,
             canvasWidthPt: 0,
             canvasHeightPt: 0,
             devicePixelRatio: Float(UIScreen.main.scale),
+            targetWindowID: curWin,
             forceRestoreAll: true
         )
         showWindowSwitchNotice(L10n.t("layout.restored_toast"))
@@ -1041,19 +1045,26 @@ final class MobileSessionViewModel: ObservableObject {
         if let app = remoteApps.first(where: { $0.bundle_id == bundleID }) {
             currentFontZoomOffset = app.zoom_steps
         }
+        let isFullDesktopReq = (bundleID == OpenUUConstants.fullDesktopBundleID)
+        pendingFullDesktopSelect = isFullDesktopReq
         if activeWindowIDBox.value == 0 {
             selectedWindowID = 0
             videoRenderer.resetStream(resetDecodedCounter: true)
         }
         syncStreamQualityToHost(force: true)
-        if bundleID == OpenUUConstants.fullDesktopBundleID {
-            bridge.sendMobileViewport(
-                enabled: false,
-                canvasWidthPt: 0,
-                canvasHeightPt: 0,
-                devicePixelRatio: Float(UIScreen.main.scale)
-            )
-            lastSentViewportKey = "disabled"
+        if isFullDesktopReq {
+            if normalWindows.contains(where: { $0.window_id == OpenUUConstants.fullDesktopWindowID }) {
+                selectRemoteWindow(OpenUUConstants.fullDesktopWindowID)
+            } else {
+                bridge.sendMobileViewport(
+                    enabled: false,
+                    canvasWidthPt: 0,
+                    canvasHeightPt: 0,
+                    devicePixelRatio: Float(UIScreen.main.scale),
+                    targetWindowID: OpenUUConstants.fullDesktopWindowID
+                )
+                lastSentViewportKey = "disabled:w=\(OpenUUConstants.fullDesktopWindowID)"
+            }
         } else {
             syncMobileViewportToHost(force: true, targetWindowOverride: windowID)
         }
@@ -1100,6 +1111,9 @@ final class MobileSessionViewModel: ObservableObject {
 
     func selectRemoteWindow(_ windowID: UInt32) {
         userPausedAtLauncherBox.value = false
+        if windowID != 0 {
+            pendingFullDesktopSelect = false
+        }
         let prev = activeWindowIDBox.value
         if windowID == prev && !showAppLauncher {
             recomputeWindowBuckets(allWindows: remoteWindows, selectedID: windowID)
@@ -1800,8 +1814,9 @@ final class MobileSessionViewModel: ObservableObject {
         let graceSecs = UInt32(max(0, disconnectGracePreset.rawValue))
 
         if !shouldEnable {
-            if force || lastSentViewportKey != "disabled" {
-                lastSentViewportKey = "disabled"
+            let disabledKey = "disabled:w=\(targetWin)"
+            if force || lastSentViewportKey != disabledKey {
+                lastSentViewportKey = disabledKey
                 bridge.sendMobileViewport(
                     enabled: false,
                     canvasWidthPt: 0,
@@ -1809,7 +1824,7 @@ final class MobileSessionViewModel: ObservableObject {
                     devicePixelRatio: scale,
                     preferredBaseWidth: 0,
                     deviceKind: deviceKind,
-                    targetWindowID: 0,
+                    targetWindowID: targetWin,
                     heightOverflowPolicy: heightOverflowPolicy.rawValue,
                     deferRestoreUntilDisconnect: deferRestoreUntilDisconnect,
                     hasDisconnectGraceOverride: true,
@@ -2051,7 +2066,16 @@ final class MobileSessionViewModel: ObservableObject {
         }
 
         let curSelected = selectedWindowID
-        if hadPrior, let targetNew = newlyOpened.last {
+        if pendingFullDesktopSelect, let fullDesk = normals.first(where: { $0.window_id == OpenUUConstants.fullDesktopWindowID }) {
+            pendingFullDesktopSelect = false
+            userPausedAtLauncherBox.value = false
+            if curSelected != 0 && curSelected != fullDesk.window_id && normals.contains(where: { $0.window_id == curSelected }) {
+                windowHistory.removeAll { $0 == curSelected }
+                windowHistory.append(curSelected)
+            }
+            selectWindow(fullDesk.window_id)
+            proactiveTabRevealTick += 1
+        } else if hadPrior, let targetNew = newlyOpened.last {
             userPausedAtLauncherBox.value = false
             if curSelected != 0 && curSelected != targetNew.window_id && normals.contains(where: { $0.window_id == curSelected }) {
                 windowHistory.removeAll { $0 == curSelected }

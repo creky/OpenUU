@@ -360,12 +360,16 @@ public sealed class ServiceHostWorker : IDisposable
                 }
                 case "mobile_viewport":
                 {
+                    long seqBefore = _captureManager.MobileSessionOrderSeq;
+                    bool vpEnabled = evt.Enabled ?? false;
+                    uint vpTargetWid = evt.TargetWindowId ?? 0;
                     _ = Task.Run(() =>
                     {
                         _mobileViewport.HandleViewportRequest(evt);
                         _dispatcher.BeginInvoke(() =>
                         {
-                            _captureManager.SetMobileActiveWindow(evt.TargetWindowId ?? 0);
+                            if (_captureManager.MobileSessionOrderSeq == seqBefore)
+                                _captureManager.OnMobileViewportTargetReceived(vpEnabled, vpTargetWid);
                             _captureManager.SyncNow();
                             if ((evt.FontZoomDelta ?? 0) != 0)
                                 PushHostAppListToClient(includeInstalled: false);

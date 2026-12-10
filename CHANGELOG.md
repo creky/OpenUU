@@ -4,9 +4,18 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.7-exp.2] - 2026-12-10 (Beta Pre-release / 预览版)
+## [v0.10.7-exp.3] - 2026-12-10 (Beta Pre-release / 预览版)
 
 ### English
+
+#### 🖥️ Fix Black Screen When Opening Full Desktop from Android / iOS to Windows
+- **Mobile Viewport Active-Window Preservation (`OpenUUViewModel.kt`, `MobileSessionViewModel.swift`, `MultiWindowCaptureManager.cs/.swift`, `AppState.cs`, `ServiceHostWorker.cs`)**:
+  - Fixed Android and iOS sending `targetWindowId = 0` inside `mobile_viewport(enabled = false)` when opening Full Desktop (`__openuu_full_desktop__`), switching to Original Desktop Layout, opening layout-excluded apps, or restoring host window sizes — which caused the Windows/macOS host's `SetMobileActiveWindow(0)` to pause the Full Desktop `ScreenCaptureEngine` stream immediately.
+  - Hardened Windows and macOS hosts (`OnMobileViewportTargetReceived`) plus Windows async `mobile_viewport` sequence ordering (`MobileSessionOrderSeq`) so `enabled = false, target_window_id = 0` packets from older mobile clients or background window-restore tasks never pause an active `FullDesktopWindowId` stream.
+  - Improved repeated Full Desktop selection when switching back from individual app windows, reset stale portrait telemetry on window switches, and updated the Android log label from `"Mac 整屏桌面"` to OS-neutral `"整屏桌面"` / `"Full Desktop"`.
+- **Windows Static-Desktop Keyframe & Optimus Hybrid-GPU DXGI Capture Fix (`ScreenCaptureEngine.cs`, `openuu_win_media.cpp`)**:
+  - Fixed `ScreenCaptureEngine` resetting `sentFramesAfterStart = 0` on `RequestKeyframe()` while gating encoding on `capRc == 1 || (capRc == 0 && sentFramesAfterStart > 0)`, which previously prevented IDR keyframes from being emitted on an idle/static Windows desktop (`DXGI_ERROR_WAIT_TIMEOUT`, `capRc == 0`) until screen pixels changed.
+  - Forced an immediate desktop capture frame (`stagingTex` resample or GDI `BitBlt` fallback) whenever dynamic stream quality changes output dimensions (`dst_width` / `dst_height`) on a static desktop, and enumerated `IDXGIFactory1` adapters/outputs in `init_dxgi_duplication` so NVIDIA Optimus / hybrid-GPU laptops attach DXGI Desktop Duplication directly to the display-driving iGPU adapter.
 
 #### 🛡️ Windows Service Crash-Loop Prevention & Desktop Single-Instance Startup Fix
 - **`OpenUUService` Token Impersonation, Environment Inheritance & Crash Circuit Breaker (`OpenUUWindowsService.cs`)**:
@@ -21,6 +30,15 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Switched all `identity.json` writes to atomic `.tmp` + `sync_all()` + `rename`, and added automatic backup (`identity.json.corrupt`) and self-healing regeneration if `identity.json` was truncated to 0 bytes or corrupted during an abrupt power loss or forced reboot.
 
 ### 简体中文
+
+#### 🖥️ 修复 Android / iOS 远控 Windows 打开「整屏桌面」黑屏问题
+- **移动端视口激活窗口保护与流暂停修复（`OpenUUViewModel.kt`, `MobileSessionViewModel.swift`, `MultiWindowCaptureManager.cs/.swift`, `AppState.cs`, `ServiceHostWorker.cs`）**：
+  - 修复 Android 与 iOS 在打开整屏桌面（`__openuu_full_desktop__`）、切换「原始桌面尺寸」模式、打开排除自适应应用或点击「恢复窗口原始大小」时，在 `mobile_viewport(enabled = false)` 中误传 `targetWindowId = 0`，导致 Windows/macOS 被控端触发 `SetMobileActiveWindow(0)` 将整屏桌面捕获流立即暂停而黑屏的问题。
+  - 在 Windows 与 macOS 被控端新增 `OnMobileViewportTargetReceived` 兼容保护与异步视口恢复时序校验（`MobileSessionOrderSeq`），即使旧版移动端发送 `enabled = false, target_window_id = 0` 或后台还原应用窗口耗时晚于 `start_session` 完成，也绝不会误停正在推流的整屏桌面。
+  - 修复从单应用窗口再次切回整屏桌面时的焦点选中与旧竖屏宽高比闪跳问题，并将 Android 日志中的 `"Mac 整屏桌面"` 统一修正为跨平台 `"整屏桌面"`。
+- **Windows 静态桌面关键帧死锁修复与双显卡（Optimus）DXGI 主屏适配器枚举（`ScreenCaptureEngine.cs`, `openuu_win_media.cpp`）**：
+  - 修复 `ScreenCaptureEngine` 在收到 `RequestKeyframe()` 重置 `sentFramesAfterStart = 0` 后，静态无变化的 Windows 桌面因 DXGI 返回 `capRc == 0`（画面未变）导致 `hasValidPixels` 误判为 `false`、迟迟不发 IDR 关键帧直到电脑屏幕发生像素变化的问题。
+  - 当动态画质档位同步改变编码分辨率（如连接后自动同步至 `1920P`）且桌面处于完全静止状态时，强制立即从 `stagingTex` 或 GDI `BitBlt` 输出新分辨率首帧；同时在 `init_dxgi_duplication` 中通过 `IDXGIFactory1` 枚举实际连接主显示器的显卡适配器，解决 Intel 核显 + NVIDIA 独显（Optimus 混合架构笔记本）在独显上下文中 `DuplicateOutput` 失败的问题。
 
 #### 🛡️ 修复 Windows 后台服务无限重启死循环与桌面端「双击打不开」问题
 - **`OpenUUService` 跨会话令牌模拟级别、系统环境变量继承与秒退熔断保护（`OpenUUWindowsService.cs`）**：

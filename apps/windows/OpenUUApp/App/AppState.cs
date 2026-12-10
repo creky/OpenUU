@@ -912,12 +912,16 @@ public sealed class AppState : ObservableBase, IDisposable
                 }
                 case "mobile_viewport":
                 {
+                    long seqBefore = CaptureManager.MobileSessionOrderSeq;
+                    bool vpEnabled = evt.Enabled ?? false;
+                    uint vpTargetWid = evt.TargetWindowId ?? 0;
                     _ = Task.Run(() =>
                     {
                         MobileViewport.HandleViewportRequest(evt);
                         System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
                         {
-                            CaptureManager.SetMobileActiveWindow(evt.TargetWindowId ?? 0);
+                            if (CaptureManager.MobileSessionOrderSeq == seqBefore)
+                                CaptureManager.OnMobileViewportTargetReceived(vpEnabled, vpTargetWid);
                             CaptureManager.SyncNow();
                             if ((evt.FontZoomDelta ?? 0) != 0)
                                 PushHostAppListToClient(includeInstalled: false);
