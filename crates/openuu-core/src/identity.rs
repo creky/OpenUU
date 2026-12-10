@@ -195,7 +195,9 @@ impl DeviceIdentity {
         hex::encode(sig.to_bytes())
     }
 
-    /// Load existing device identity from disk (transparently upgrading legacy configs) or generate a new one.
+    /// Load existing device identity from disk (transparently upgrading legacy configs),
+    /// self-healing by backing up and regenerating if `identity.json` was truncated/corrupted
+    /// (e.g. 0-byte file after an abrupt Windows power loss).
     pub fn load_or_create(config_dir: Option<&Path>, device_name: Option<String>) -> Result<Self> {
         let dir = config_dir
             .map(PathBuf::from)
@@ -204,72 +206,14 @@ impl DeviceIdentity {
         let config_path = dir.join("identity.json");
 
         if config_path.exists() {
-            let raw = fs::read_to_string(&config_path)?;
-            let mut cfg: DeviceConfig = serde_json::from_str(&raw)
-                .map_err(|e| OpenUUError::Crypto(format!("invalid identity.json: {e}")))?;
-            let cert_der = pem_to_der(&cfg.cert_pem)?;
-            let key_der = pem_to_der(&cfg.key_pem)?;
-            let cert_fingerprint = sha256_hex(&cert_der);
-
-            let mut needs_save = false;
-            let iroh_secret = match decode_secret_hex(&cfg.iroh_secret_hex) {
-                Some(sk) => sk,
-                None => {
-                    let sk = generate_iroh_secret();
-                    cfg.iroh_secret_hex = hex::encode(sk.to_bytes());
-                    needs_save = true;
-                    sk
-                }
-            };
-            let normalized_code = normalize_device_code(&cfg.device_code);
-            let device_code = if normalized_code.len() == 9 {
-                normalized_code
-            } else {
-                let derived = derive_device_code(iroh_secret.public().as_bytes());
-                cfg.device_code = derived.clone();
-                needs_save = true;
-                derived
-            };
-
-            if cfg.wan_config.coord_url.trim().is_empty() {
-                cfg.wan_config.coord_url = DEFAULT_COORD_URL.to_string();
-                needs_save = true;
-            }
-            if cfg.wan_config.relay_url.trim().is_empty()
-                && cfg.wan_config.coord_url.trim() == DEFAULT_COORD_URL
-            {
-                cfg.wan_config.relay_url = DEFAULT_RELAY_URL.to_string();
-                needs_save = true;
-            }
-            if cfg.wan_config.relay_auth_token.trim().is_empty()
-                || (cfg.wan_config.relay_url.trim() == DEFAULT_RELAY_URL
-                    && cfg.wan_config.relay_auth_token.starts_with("ouu_"))
-            {
-                let default_tok = default_relay_auth_token();
-                if !default_tok.is_empty() {
-                    cfg.wan_config.relay_auth_token = default_tok;
-                    needs_save = true;
+            match Self::try_load_existing(&config_path) {
+                Ok(existing) => return Ok(existing),
+                Err(_) => {
+                    let backup_path = dir.join("identity.json.corrupt");
+                    let _ = fs::remove_file(&backup_path);
+                    let _ = fs::rename(&config_path, &backup_path);
                 }
             }
-
-            if needs_save {
-                if let Ok(serialized) = serde_json::to_string_pretty(&cfg) {
-                    let _ = fs::write(&config_path, serialized);
-                }
-            }
-
-            return Ok(Self {
-                device_id: cfg.device_id,
-                device_name: cfg.device_name,
-                cert_der,
-                key_der,
-                cert_fingerprint,
-                iroh_secret,
-                device_code,
-                wan_config: cfg.wan_config,
-                config_path,
-                trusted_peers: cfg.trusted_peers,
-            });
         }
 
         let device_id = Uuid::new_v4().to_string();
@@ -292,7 +236,7 @@ impl DeviceIdentity {
         };
         let serialized = serde_json::to_string_pretty(&cfg)
             .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
-        fs::write(&config_path, serialized)?;
+        write_identity_atomic(&config_path, &serialized)?;
 
         Ok(Self {
             device_id,
@@ -305,6 +249,81 @@ impl DeviceIdentity {
             wan_config,
             config_path,
             trusted_peers: HashMap::new(),
+        })
+    }
+
+    fn try_load_existing(config_path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(config_path)?;
+        let mut cfg: DeviceConfig = serde_json::from_str(&raw)
+            .map_err(|e| OpenUUError::Crypto(format!("invalid identity.json: {e}")))?;
+        if cfg.device_id.trim().is_empty() {
+            return Err(OpenUUError::Crypto("empty device_id in identity.json".into()));
+        }
+        let cert_der = pem_to_der(&cfg.cert_pem)?;
+        let key_der = pem_to_der(&cfg.key_pem)?;
+        if cert_der.is_empty() || key_der.is_empty() {
+            return Err(OpenUUError::Crypto("empty cert/key DER in identity.json".into()));
+        }
+        let cert_fingerprint = sha256_hex(&cert_der);
+
+        let mut needs_save = false;
+        let iroh_secret = match decode_secret_hex(&cfg.iroh_secret_hex) {
+            Some(sk) => sk,
+            None => {
+                let sk = generate_iroh_secret();
+                cfg.iroh_secret_hex = hex::encode(sk.to_bytes());
+                needs_save = true;
+                sk
+            }
+        };
+        let normalized_code = normalize_device_code(&cfg.device_code);
+        let device_code = if normalized_code.len() == 9 {
+            normalized_code
+        } else {
+            let derived = derive_device_code(iroh_secret.public().as_bytes());
+            cfg.device_code = derived.clone();
+            needs_save = true;
+            derived
+        };
+
+        if cfg.wan_config.coord_url.trim().is_empty() {
+            cfg.wan_config.coord_url = DEFAULT_COORD_URL.to_string();
+            needs_save = true;
+        }
+        if cfg.wan_config.relay_url.trim().is_empty()
+            && cfg.wan_config.coord_url.trim() == DEFAULT_COORD_URL
+        {
+            cfg.wan_config.relay_url = DEFAULT_RELAY_URL.to_string();
+            needs_save = true;
+        }
+        if cfg.wan_config.relay_auth_token.trim().is_empty()
+            || (cfg.wan_config.relay_url.trim() == DEFAULT_RELAY_URL
+                && cfg.wan_config.relay_auth_token.starts_with("ouu_"))
+        {
+            let default_tok = default_relay_auth_token();
+            if !default_tok.is_empty() {
+                cfg.wan_config.relay_auth_token = default_tok;
+                needs_save = true;
+            }
+        }
+
+        if needs_save {
+            if let Ok(serialized) = serde_json::to_string_pretty(&cfg) {
+                let _ = write_identity_atomic(config_path, &serialized);
+            }
+        }
+
+        Ok(Self {
+            device_id: cfg.device_id,
+            device_name: cfg.device_name,
+            cert_der,
+            key_der,
+            cert_fingerprint,
+            iroh_secret,
+            device_code,
+            wan_config: cfg.wan_config,
+            config_path: config_path.to_path_buf(),
+            trusted_peers: cfg.trusted_peers,
         })
     }
 
@@ -407,7 +426,7 @@ impl DeviceIdentity {
             self.trusted_peers = cfg.trusted_peers.clone();
             let serialized = serde_json::to_string_pretty(&cfg)
                 .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
-            fs::write(&self.config_path, serialized)?;
+            write_identity_atomic(&self.config_path, &serialized)?;
         }
         Ok(removed_mem || removed_disk)
     }
@@ -427,10 +446,15 @@ impl DeviceIdentity {
     }
 
     fn persist_to_disk(&mut self) -> Result<()> {
-        if !self.config_path.as_os_str().is_empty() && self.config_path.exists() {
-            let raw = fs::read_to_string(&self.config_path)?;
-            let mut cfg: DeviceConfig = serde_json::from_str(&raw)
-                .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
+        if !self.config_path.as_os_str().is_empty() {
+            let mut cfg = if self.config_path.exists() {
+                fs::read_to_string(&self.config_path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<DeviceConfig>(&raw).ok())
+                    .unwrap_or_else(|| self.rebuild_device_config())
+            } else {
+                self.rebuild_device_config()
+            };
             cfg.iroh_secret_hex = hex::encode(self.iroh_secret.to_bytes());
             cfg.device_code = self.device_code.clone();
             cfg.wan_config = self.wan_config.clone();
@@ -448,10 +472,65 @@ impl DeviceIdentity {
             self.trusted_peers = cfg.trusted_peers.clone();
             let serialized = serde_json::to_string_pretty(&cfg)
                 .map_err(|e| OpenUUError::Crypto(e.to_string()))?;
-            fs::write(&self.config_path, serialized)?;
+            write_identity_atomic(&self.config_path, &serialized)?;
         }
         Ok(())
     }
+
+    fn rebuild_device_config(&self) -> DeviceConfig {
+        DeviceConfig {
+            device_id: self.device_id.clone(),
+            device_name: self.device_name.clone(),
+            cert_pem: der_to_pem("CERTIFICATE", &self.cert_der),
+            key_pem: der_to_pem("PRIVATE KEY", &self.key_der),
+            iroh_secret_hex: hex::encode(self.iroh_secret.to_bytes()),
+            device_code: self.device_code.clone(),
+            wan_config: self.wan_config.clone(),
+            trusted_peers: self.trusted_peers.clone(),
+        }
+    }
+}
+
+fn write_identity_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("identity.json"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(serialized.as_bytes())?;
+        let _ = f.sync_all();
+    }
+    if fs::rename(&tmp_path, path).is_err() {
+        let res = fs::write(path, serialized);
+        let _ = fs::remove_file(&tmp_path);
+        return res;
+    }
+    Ok(())
+}
+
+fn der_to_pem(label: &str, der: &[u8]) -> String {
+    let b64 = BASE64_STD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
 }
 
 pub fn now_epoch_ms() -> u64 {
@@ -586,4 +665,45 @@ fn default_hostname() -> String {
                 "OpenUU-Mac".to_string()
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_or_zero_byte_identity_self_heals_and_persists_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "openuu-identity-heal-test-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let id_path = dir.join("identity.json");
+        // Simulate 0-byte truncated file after unexpected Windows reboot / power loss.
+        fs::write(&id_path, b"").unwrap();
+
+        let healed = DeviceIdentity::load_or_create(Some(&dir), Some("Test-PC".into()))
+            .expect("0-byte identity.json must self-heal instead of bricking startup");
+        assert_eq!(healed.device_code.len(), 9);
+        assert!(dir.join("identity.json.corrupt").exists());
+
+        // Subsequent load preserves the healed identity and device code.
+        let reloaded = DeviceIdentity::load_or_create(Some(&dir), None).unwrap();
+        assert_eq!(reloaded.device_id, healed.device_id);
+        assert_eq!(reloaded.device_code, healed.device_code);
+
+        // Simulate NUL-filled / truncated JSON corruption while persisting.
+        fs::write(&id_path, b"\0\0\0{broken").unwrap();
+        let mut runtime_copy = reloaded;
+        runtime_copy
+            .set_wan_config(WanConfig::default())
+            .expect("persist_to_disk must recover cleanly even if on-disk file was corrupted");
+        let after_persist = DeviceIdentity::load_or_create(Some(&dir), None).unwrap();
+        assert_eq!(after_persist.device_id, healed.device_id);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

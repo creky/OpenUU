@@ -35,7 +35,7 @@ public sealed class ServiceHostWorker : IDisposable
 
     private readonly OpenUUBridge _hostBridge;
     private readonly MultiWindowCaptureManager _captureManager = new();
-    private readonly MobileViewportCoordinator _mobileViewport = new();
+    private readonly MobileViewportCoordinator _mobileViewport;
     private readonly InputInjector _inputInjector = new();
     private readonly SleepPreventer _sleepPreventer = new();
     private readonly ClipboardSyncManager _clipboardSync = new();
@@ -62,44 +62,55 @@ public sealed class ServiceHostWorker : IDisposable
 
     public static int Run(string[] args)
     {
-        try
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            Win32Interop.SetProcessDpiAwarenessContext(Win32Interop.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
-        catch
+            OpenUUServiceConstants.AppendSupervisorLog($"ServiceHostWorker unhandled domain exception (terminating={e.IsTerminating}): {e.ExceptionObject}");
+            try { OpenUULogger.Shared.Error("SERVICE", $"Unhandled domain exception: {e.ExceptionObject}"); } catch { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-        }
-
-        string configDir = ParseFlag(args, "--config-dir") ?? OpenUUServiceConstants.ProgramDataConfigDir;
-        string logDir = ParseFlag(args, "--log-dir") ?? OpenUUServiceConstants.ProgramDataLogDir;
-
-        OpenUUServiceConstants.EnsureProgramDataDirectories();
-        Directory.CreateDirectory(configDir);
-        Directory.CreateDirectory(logDir);
-
-        Environment.SetEnvironmentVariable("OPENUU_LOG_DIR", logDir);
-        string cacheDir = Path.Combine(configDir, "cache");
-        Directory.CreateDirectory(cacheDir);
-        OpenUUBridge.SetGlobalAppDirs(configDir, cacheDir);
-
-        int sessionId = -1;
-        try { sessionId = Process.GetCurrentProcess().SessionId; } catch { }
-
-        OpenUULogger.Shared.Info(
-            "SERVICE",
-            $"ServiceHostWorker starting pid={Environment.ProcessId} session={sessionId} system={Win32Interop.IsCurrentProcessSystem()} configDir={configDir}"
-        );
+            try { OpenUULogger.Shared.Warn("SERVICE", $"Unobserved task exception: {e.Exception}"); } catch { }
+            e.SetObserved();
+        };
 
         try
         {
+            try
+            {
+                Win32Interop.SetProcessDpiAwarenessContext(Win32Interop.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            catch
+            {
+            }
+
+            string configDir = ParseFlag(args, "--config-dir") ?? OpenUUServiceConstants.ProgramDataConfigDir;
+            string logDir = ParseFlag(args, "--log-dir") ?? OpenUUServiceConstants.ProgramDataLogDir;
+
+            OpenUUServiceConstants.EnsureProgramDataDirectories();
+            Directory.CreateDirectory(configDir);
+            Directory.CreateDirectory(logDir);
+
+            Environment.SetEnvironmentVariable("OPENUU_LOG_DIR", logDir);
+            string cacheDir = Path.Combine(configDir, "cache");
+            Directory.CreateDirectory(cacheDir);
+            OpenUUBridge.SetGlobalAppDirs(configDir, cacheDir);
+
+            int sessionId = -1;
+            try { sessionId = Process.GetCurrentProcess().SessionId; } catch { }
+
+            OpenUULogger.Shared.Info(
+                "SERVICE",
+                $"ServiceHostWorker starting pid={Environment.ProcessId} session={sessionId} system={Win32Interop.IsCurrentProcessSystem()} configDir={configDir}"
+            );
+
             using var worker = new ServiceHostWorker(configDir, sessionId);
             worker.RunDispatcherLoop();
             return 0;
         }
         catch (Exception ex)
         {
-            OpenUULogger.Shared.Error("SERVICE", $"ServiceHostWorker fatal exception: {ex}");
             OpenUUServiceConstants.AppendSupervisorLog($"ServiceHostWorker fatal exception: {ex}");
+            try { OpenUULogger.Shared.Error("SERVICE", $"ServiceHostWorker fatal exception: {ex}"); } catch { }
             return 1;
         }
     }
@@ -109,8 +120,15 @@ public sealed class ServiceHostWorker : IDisposable
         _configDir = configDir;
         _configPath = Path.Combine(configDir, "service_host_config.json");
         _dispatcher = Dispatcher.CurrentDispatcher;
+        _dispatcher.UnhandledException += (_, exArgs) =>
+        {
+            OpenUULogger.Shared.Error("SERVICE", $"Unhandled dispatcher exception: {exArgs.Exception}");
+            OpenUUServiceConstants.AppendSupervisorLog($"ServiceHostWorker dispatcher exception: {exArgs.Exception.GetType().Name}: {exArgs.Exception.Message}");
+            exArgs.Handled = true;
+        };
         _sessionId = sessionId;
         _runningAsSystem = Win32Interop.IsCurrentProcessSystem();
+        _mobileViewport = new MobileViewportCoordinator(_configDir);
 
         _cfg = ServiceHostConfigStore.Load(_configPath);
         L10n.Initialize(_cfg.AppLanguage);

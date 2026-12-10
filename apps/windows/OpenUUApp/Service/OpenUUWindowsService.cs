@@ -35,7 +35,7 @@ public static class OpenUUWindowsService
 
     private const uint TOKEN_ALL_ACCESS = 0xF01FF;
     private const uint MAXIMUM_ALLOWED = 0x02000000;
-    private const int SecurityIdentification = 1;
+    private const int SecurityImpersonation = 2;
     private const int TokenPrimary = 1;
     private const int TokenSessionId = 12;
     private const uint SE_PRIVILEGE_ENABLED = 0x00000002;
@@ -210,6 +210,9 @@ public static class OpenUUWindowsService
     private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
     // Pin delegates for the lifetime of the service so GC never collects native callbacks.
@@ -225,6 +228,7 @@ public static class OpenUUWindowsService
     private static IntPtr _childProcessHandle = IntPtr.Zero;
     private static uint _childProcessId;
     private static uint _childSessionId = INVALID_SESSION_ID;
+    private static long _childLaunchTickMs;
 
     public static int RunServiceDispatcher()
     {
@@ -391,13 +395,33 @@ public static class OpenUUWindowsService
 
     private static void SuperviseActiveSessionLoop()
     {
-        int consecutiveSpawnFailures = 0;
+        const long HealthyUptimeThresholdMs = 15_000;
+        const int CircuitBreakerThreshold = 6;
+        const int CircuitBreakerCooldownMs = 300_000; // 5 minutes
+
+        int consecutiveFailures = 0;
+        uint lastSupervisedSession = INVALID_SESSION_ID;
         var waitHandles = new WaitHandle[] { _stopSignal!.WaitHandle, _sessionWakeSignal! };
 
         while (!_stopSignal.IsSet)
         {
             uint targetSession = ResolveActiveInteractiveSessionId();
-            bool childAlive = IsCurrentChildAlive();
+            if (targetSession != lastSupervisedSession)
+            {
+                lastSupervisedSession = targetSession;
+                consecutiveFailures = 0;
+            }
+
+            bool childAlive = CheckCurrentChildAlive(
+                out bool exitedJustNow,
+                out long childUptimeMs,
+                out uint lastExitCode
+            );
+
+            if (childAlive && childUptimeMs >= HealthyUptimeThresholdMs && consecutiveFailures > 0)
+            {
+                consecutiveFailures = 0;
+            }
 
             if (targetSession == INVALID_SESSION_ID || targetSession == 0)
             {
@@ -410,6 +434,27 @@ public static class OpenUUWindowsService
                 continue;
             }
 
+            if (exitedJustNow && childUptimeMs < HealthyUptimeThresholdMs)
+            {
+                consecutiveFailures++;
+                if (consecutiveFailures >= CircuitBreakerThreshold)
+                {
+                    OpenUUServiceConstants.AppendSupervisorLog(
+                        $"Circuit breaker tripped: session host exited {consecutiveFailures} consecutive times within {HealthyUptimeThresholdMs / 1000}s " +
+                        $"(last code=0x{lastExitCode:X8}). Pausing respawn for {CircuitBreakerCooldownMs / 1000}s (or until session change / service restart) to prevent process storm.");
+                    WaitHandle.WaitAny(waitHandles, CircuitBreakerCooldownMs);
+                    // Allow at most 2 probe retries after cooldown if session did not change.
+                    consecutiveFailures = CircuitBreakerThreshold - 2;
+                    continue;
+                }
+
+                int crashBackoffMs = Math.Min(30_000, 2000 * (1 << (consecutiveFailures - 1)));
+                OpenUUServiceConstants.AppendSupervisorLog(
+                    $"Session host exited rapidly ({childUptimeMs}ms, code=0x{lastExitCode:X8}); backing off {crashBackoffMs}ms before retry #{consecutiveFailures + 1}.");
+                WaitHandle.WaitAny(waitHandles, crashBackoffMs);
+                continue;
+            }
+
             bool needRespawn = !childAlive || _childSessionId != targetSession;
             if (needRespawn)
             {
@@ -419,14 +464,12 @@ public static class OpenUUWindowsService
                     StopCurrentChildHost();
                 }
 
-                if (LaunchHostWorkerInSession(targetSession))
+                if (!LaunchHostWorkerInSession(targetSession))
                 {
-                    consecutiveSpawnFailures = 0;
-                }
-                else
-                {
-                    consecutiveSpawnFailures = Math.Min(6, consecutiveSpawnFailures + 1);
-                    int backoffMs = Math.Min(5000, 1000 * consecutiveSpawnFailures);
+                    consecutiveFailures = Math.Min(CircuitBreakerThreshold, consecutiveFailures + 1);
+                    int backoffMs = consecutiveFailures >= CircuitBreakerThreshold
+                        ? CircuitBreakerCooldownMs
+                        : Math.Min(30_000, 2000 * (1 << (consecutiveFailures - 1)));
                     WaitHandle.WaitAny(waitHandles, backoffMs);
                     continue;
                 }
@@ -463,22 +506,37 @@ public static class OpenUUWindowsService
         return consoleId;
     }
 
-    private static bool IsCurrentChildAlive()
+    private static bool CheckCurrentChildAlive(out bool exitedJustNow, out long uptimeMs, out uint exitCode)
     {
         lock (ChildLock)
         {
             if (_childProcessHandle == IntPtr.Zero)
+            {
+                exitedJustNow = false;
+                uptimeMs = 0;
+                exitCode = 0;
                 return false;
+            }
+
+            uptimeMs = Math.Max(0L, Environment.TickCount64 - _childLaunchTickMs);
             uint wait = WaitForSingleObject(_childProcessHandle, 0);
             if (wait == WAIT_OBJECT_0)
             {
-                OpenUUServiceConstants.AppendSupervisorLog($"Session host pid={_childProcessId} (session={_childSessionId}) exited.");
+                if (!GetExitCodeProcess(_childProcessHandle, out exitCode))
+                    exitCode = 0xFFFFFFFF;
+                OpenUUServiceConstants.AppendSupervisorLog(
+                    $"Session host pid={_childProcessId} (session={_childSessionId}) exited with code=0x{exitCode:X8} ({exitCode}) after {uptimeMs / 1000.0:F1}s.");
                 CloseHandle(_childProcessHandle);
                 _childProcessHandle = IntPtr.Zero;
                 _childProcessId = 0;
                 _childSessionId = INVALID_SESSION_ID;
+                _childLaunchTickMs = 0;
+                exitedJustNow = true;
                 return false;
             }
+
+            exitedJustNow = false;
+            exitCode = 0;
             return true;
         }
     }
@@ -520,6 +578,7 @@ public static class OpenUUWindowsService
                 _childProcessHandle = IntPtr.Zero;
                 _childProcessId = 0;
                 _childSessionId = INVALID_SESSION_ID;
+                _childLaunchTickMs = 0;
             }
         }
     }
@@ -527,6 +586,11 @@ public static class OpenUUWindowsService
     private static bool LaunchHostWorkerInSession(uint sessionId)
     {
         string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "OpenUU.exe");
+        if (!File.Exists(exePath))
+        {
+            OpenUUServiceConstants.AppendSupervisorLog($"Session host executable missing at '{exePath}'.");
+            return false;
+        }
         string workDir = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory;
         string cfgDir = OpenUUServiceConstants.ProgramDataConfigDir;
         string logDir = OpenUUServiceConstants.ProgramDataLogDir;
@@ -541,11 +605,13 @@ public static class OpenUUWindowsService
         IntPtr lpEnv = IntPtr.Zero;
         try
         {
+            // SecurityImpersonation is required so child Win32/Shell/Crypto/Pipe APIs that self-impersonate
+            // the process token do not fail with ERROR_BAD_IMPERSONATION_LEVEL (1346).
             if (!DuplicateTokenEx(
                     hSelfToken,
                     MAXIMUM_ALLOWED,
                     IntPtr.Zero,
-                    SecurityIdentification,
+                    SecurityImpersonation,
                     TokenPrimary,
                     out hDupToken))
             {
@@ -560,8 +626,10 @@ public static class OpenUUWindowsService
                 return false;
             }
 
+            // Inherit OpenUUService's validated LocalSystem environment (SystemRoot, PATH, WINDIR, TEMP)
+            // so Winsock, Media Foundation, and .NET KnownFolders initialize reliably.
             uint creationFlags = NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW;
-            if (CreateEnvironmentBlock(out lpEnv, hDupToken, false) && lpEnv != IntPtr.Zero)
+            if (CreateEnvironmentBlock(out lpEnv, hDupToken, true) && lpEnv != IntPtr.Zero)
             {
                 creationFlags |= CREATE_UNICODE_ENVIRONMENT;
             }
@@ -604,6 +672,7 @@ public static class OpenUUWindowsService
                 _childProcessHandle = pi.hProcess;
                 _childProcessId = pi.dwProcessId;
                 _childSessionId = sessionId;
+                _childLaunchTickMs = Environment.TickCount64;
             }
 
             OpenUUServiceConstants.AppendSupervisorLog(

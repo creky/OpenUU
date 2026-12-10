@@ -4,6 +4,36 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.10.7-exp.1] - 2026-12-10 (Beta Pre-release / 预览版)
+
+### English
+
+#### 🛡️ Windows Service Crash-Loop Prevention & Desktop Single-Instance Startup Fix
+- **`OpenUUService` Token Impersonation, Environment Inheritance & Crash Circuit Breaker (`OpenUUWindowsService.cs`)**:
+  - Fixed `DuplicateTokenEx` using `SecurityIdentification` instead of `SecurityImpersonation` when spawning `OpenUU.exe --service-host` into the interactive user session, and enabled `CreateEnvironmentBlock(..., bInherit: true)` so `LocalSystem` environment variables (`SystemRoot`, `PATH`, `TEMP`) are preserved reliably for Winsock, Named Pipes, and Shell KnownFolders.
+  - Added `GetExitCodeProcess` exit-code and uptime diagnostics to `service.log`, plus exponential backoff (`2s -> 4s -> 8s -> 16s -> 30s`) and a 6-strike, 5-minute circuit breaker whenever `--service-host` exits within 15 seconds — preventing unbounded 2-second respawn storms and zombie handle accumulation.
+- **`ServiceHostWorker` Full-Lifecycle Exception Guard & `ProgramData` Path Fallback (`ServiceHostWorker.cs`, `ServicePathsAndConfig.cs`, `MobileViewportCoordinator.cs`)**:
+  - Wrapped early directory creation and `openuu_core.dll` initialization inside `try/catch`, attached `AppDomain.UnhandledException` and `Dispatcher.UnhandledException` guards so transient clipboard/UI callback errors do not terminate the background host worker, and routed service-mode `MobileViewportCoordinator` state explicitly to `C:\ProgramData\OpenUU` with `%ProgramData%` fallback.
+- **Fix Windows Desktop App Failing to Open on Double-Click (`App.xaml.cs`, `Win32Interop.cs`)**:
+  - Non-elevated launches now yield only when a live interactive GUI window is actively listening on `Local\OpenUU.ActivateWindow.v1`, rather than silently exiting (`Shutdown(0)`) when a `SYSTEM` `--service-host` or exited `0.1 MB` zombie `EPROCESS` shell exists in Session 1.
+  - Elevated single-instance takeover now skips `HasExited` zombie shells, `SYSTEM` processes (`TryIsProcessOwnedBySystem`), unreadable tokens/command lines, and service management CLI invocations, and moves `DispatcherUnhandledException` registration after `MainWindow.Show()` so startup failures show an explicit error dialog instead of leaving a windowless background process.
+- **Atomic `identity.json` Persistence & Corrupt-File Self-Healing (`openuu-core/src/identity.rs`)**:
+  - Switched all `identity.json` writes to atomic `.tmp` + `sync_all()` + `rename`, and added automatic backup (`identity.json.corrupt`) and self-healing regeneration if `identity.json` was truncated to 0 bytes or corrupted during an abrupt power loss or forced reboot.
+
+### 简体中文
+
+#### 🛡️ 修复 Windows 后台服务无限重启死循环与桌面端「双击打不开」问题
+- **`OpenUUService` 跨会话令牌模拟级别、系统环境变量继承与秒退熔断保护（`OpenUUWindowsService.cs`）**：
+  - 修复跨会话拉起 `OpenUU.exe --service-host` 时 `DuplicateTokenEx` 误传 `SecurityIdentification`（现修正为标准 `SecurityImpersonation`）的问题，并在 `CreateEnvironmentBlock` 中开启 `bInherit: true` 完整继承 `LocalSystem` 环境变量（`SystemRoot`、`PATH`、`TEMP`），消除子进程初始化 Winsock、命名管道 ACL 与系统目录时的模拟级别报错与环境缺失。
+  - 在 `service.log` 中新增 `GetExitCodeProcess` 退出码与存活时长记录；对存活不足 15 秒的异常退出启用**指数退避（`2s → 4s → 8s → 16s → 30s`）及连续 6 次秒退自动熔断冷却 5 分钟**机制，彻底杜绝 2 秒一次无限拉起子进程导致句柄与 `0.1 MB` 空壳僵尸进程堆积。
+- **`ServiceHostWorker` 全链路异常兜底与 `ProgramData` 目录加固（`ServiceHostWorker.cs`, `ServicePathsAndConfig.cs`, `MobileViewportCoordinator.cs`）**：
+  - 将早期目录初始化与 `openuu_core.dll` 加载全部纳入 `try/catch`，挂载 `AppDomain.UnhandledException` 与 `Dispatcher.UnhandledException` 保护，防止偶发剪贴板/窗口回调异常打崩后台被控进程；服务模式下将 `MobileViewportCoordinator` 状态文件显式写入 `C:\ProgramData\OpenUU` 并增加 `%ProgramData%` 环境变量兜底。
+- **修复 Windows 桌面客户端「双击无反应 / 打不开」的单实例误判与无窗挂起问题（`App.xaml.cs`, `Win32Interop.cs`）**：
+  - 非管理员权限启动时，仅在确认当前会话确有桌面窗口监听 `Local\OpenUU.ActivateWindow.v1` 激活事件时才让出并退出，不再因 Session 1 中存在 `SYSTEM` 权限的 `--service-host` 或第三方安全软件残留句柄的 `0.1 MB` 已退出空壳进程而误判静默秒退。
+  - 管理员权限单实例接管时优先跳过 `HasExited` 空壳进程、`SYSTEM` 进程、无法读取令牌/命令行的进程及所有服务 CLI 参数进程；并将全局 `DispatcherUnhandledException` 移至主窗口显示成功之后挂载，若启动期失败则明确弹窗报错并退出，绝不残留无窗口无托盘的幽灵进程。
+- **`identity.json` 原子落盘与空文件/损坏配置自动自愈（`openuu-core/src/identity.rs`）**：
+  - 所有身份配置写入升级为 `.tmp` 临时文件 + `sync_all()` + 原子替换；当检测到意外断电或强制重启导致的 0 字节/损坏 `identity.json` 时，自动备份为 `identity.json.corrupt` 并自愈重建，避免损坏的配置文件同时卡死后台服务与客户端启动。
+
 ## [v0.10.5] - 2026-12-09
 
 ### English

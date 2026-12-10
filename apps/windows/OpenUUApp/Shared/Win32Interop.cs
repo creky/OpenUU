@@ -925,15 +925,20 @@ public static class Win32Interop
         }
     }
 
-    internal static bool IsProcessOwnedBySystem(uint pid)
+    /// <summary>
+    /// Checks whether <paramref name="pid"/> runs as <c>NT AUTHORITY\SYSTEM</c>.
+    /// Returns <c>null</c> when the process has already exited or its token cannot be opened
+    /// (for example, a non-elevated caller probing a <c>SYSTEM</c> or elevated process).
+    /// </summary>
+    internal static bool? TryIsProcessOwnedBySystem(uint pid)
     {
-        if (pid == 0) return false;
+        if (pid == 0) return null;
         IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (hProc == IntPtr.Zero) return false;
+        if (hProc == IntPtr.Zero) return null;
         try
         {
             if (!OpenProcessToken(hProc, TOKEN_QUERY, out IntPtr hTok))
-                return false;
+                return null;
             try
             {
                 using var id = new System.Security.Principal.WindowsIdentity(hTok);
@@ -946,13 +951,16 @@ public static class Win32Interop
         }
         catch
         {
-            return false;
+            return null;
         }
         finally
         {
             CloseHandle(hProc);
         }
     }
+
+    internal static bool IsProcessOwnedBySystem(uint pid)
+        => TryIsProcessOwnedBySystem(pid) == true;
 
     private static unsafe string ReadNullTerminatedUtf8(byte* buf, int maxLen)
     {

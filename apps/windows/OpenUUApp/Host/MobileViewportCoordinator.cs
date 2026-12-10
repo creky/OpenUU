@@ -114,12 +114,28 @@ public sealed class MobileViewportCoordinator
     public TimeSpan ConfiguredDisconnectGrace =>
         TimeSpan.FromSeconds(Math.Min(CurrentSpec?.DisconnectGraceSecs ?? 15u, 120u));
 
-    public MobileViewportCoordinator()
+    public MobileViewportCoordinator(string? customDataDir = null)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "OpenUU"
-        );
+        string dir;
+        if (!string.IsNullOrWhiteSpace(customDataDir))
+        {
+            dir = customDataDir.Trim();
+        }
+        else
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                dir = Path.Combine(localAppData, "OpenUU");
+            }
+            else
+            {
+                string envLocal = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "";
+                dir = !string.IsNullOrWhiteSpace(envLocal)
+                    ? Path.Combine(envLocal, "OpenUU")
+                    : OpenUU.Service.OpenUUServiceConstants.ProgramDataConfigDir;
+            }
+        }
         Directory.CreateDirectory(dir);
         _ledgerPath = Path.Combine(dir, "placed-mobile-windows.json");
         _zoomPath = Path.Combine(dir, "mobile-zoom.json");

@@ -73,19 +73,45 @@ public partial class OpenUUApplication : System.Windows.Application
 
         Win32Interop.SetCurrentProcessExplicitAppUserModelID("ren.onekb.openuu.windows");
 
+        try
+        {
+            _state = new AppState(configDir);
+            _mainWindow = new MainWindow(_state);
+            MainWindow = _mainWindow;
+
+            SetupSystemTrayIcon();
+            L10n.LanguageChanged += OnAppLanguageChanged;
+            _mainWindow.Show();
+        }
+        catch (Exception ex)
+        {
+            OpenUULogger.Shared.Error("CRASH", $"Fatal UI startup exception: {ex}");
+            if (!isE2E)
+            {
+                try
+                {
+                    MessageBox.Show(
+                        $"OpenUU 启动失败：{ex.Message}\n\n日志文件：{OpenUULogger.Shared.LogFilePath}",
+                        "OpenUU",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Error
+                    );
+                }
+                catch
+                {
+                }
+            }
+            DisposeIpcListeners();
+            Shutdown(1);
+            return;
+        }
+
+        // Attach after MainWindow is visible so a startup exception never leaves a headless background process.
         DispatcherUnhandledException += (_, exArgs) =>
         {
             OpenUULogger.Shared.Error("CRASH", $"Unhandled UI exception: {exArgs.Exception}");
             exArgs.Handled = true;
         };
-
-        _state = new AppState(configDir);
-        _mainWindow = new MainWindow(_state);
-        MainWindow = _mainWindow;
-
-        SetupSystemTrayIcon();
-        L10n.LanguageChanged += OnAppLanguageChanged;
-        _mainWindow.Show();
 
         if (!isE2E && (autoStartHost || _state.AutoStartHostOnLaunch))
         {
@@ -121,39 +147,43 @@ public partial class OpenUUApplication : System.Windows.Application
     private bool AcquireSingleInstanceOrYield()
     {
         bool isAdmin = AppState.CheckIsAdmin();
+
+        if (!isAdmin)
+        {
+            // Non-elevated launch: ONLY yield if a live interactive GUI instance in this session is
+            // actually listening on Local\OpenUU.ActivateWindow.v1. Never exit silently just because
+            // a SYSTEM --service-host or zombie EPROCESS shell exists in Session 1.
+            if (TrySignalNamedEvent(ActivateEventName))
+                return false;
+
+            SetupSingleInstanceListeners();
+            return true;
+        }
+
         int myPid = Environment.ProcessId;
         int mySession = -1;
         try { mySession = Process.GetCurrentProcess().SessionId; } catch { }
 
         var otherProcs = GetOtherInteractiveOpenUUProcesses(myPid, mySession);
+        bool signaledTakeover = TrySignalNamedEvent(TakeoverExitEventName);
 
-        if (otherProcs.Count > 0)
+        if (otherProcs.Count > 0 || signaledTakeover)
         {
-            if (isAdmin)
+            // Elevated launch (via "以管理员权限重启" or desktop shortcut):
+            // Ask any existing interactive GUI instance in this session to exit cleanly so port 39481 & identity are handed over.
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 1400)
             {
-                // Elevated launch (via "以管理员权限重启" or right-click "以管理员身份运行"):
-                // Ask any existing instance in this session to exit cleanly so port 39481 & identity are handed over.
-                TrySignalNamedEvent(TakeoverExitEventName);
-                var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < 1400)
-                {
-                    if (otherProcs.All(HasProcessExitedSafe))
-                        break;
-                    Thread.Sleep(80);
-                }
-
-                // Clean up any legacy stuck tray instance that predates TakeoverExitEventName
-                foreach (var p in otherProcs.Where(p => !HasProcessExitedSafe(p)))
-                {
-                    try { p.Kill(); } catch { }
-                    try { p.WaitForExit(500); } catch { }
-                }
+                if (otherProcs.All(HasProcessExitedSafe))
+                    break;
+                Thread.Sleep(80);
             }
-            else
+
+            // Clean up any legacy stuck tray instance that predates TakeoverExitEventName
+            foreach (var p in otherProcs.Where(p => !HasProcessExitedSafe(p)))
             {
-                // Non-elevated duplicate launch: bring the already-running instance's MainWindow to front and exit.
-                TrySignalNamedEvent(ActivateEventName);
-                return false;
+                try { p.Kill(); } catch { }
+                try { p.WaitForExit(500); } catch { }
             }
         }
 
@@ -180,23 +210,28 @@ public partial class OpenUUApplication : System.Windows.Application
                 }
                 try
                 {
+                    // Skip exited 0.1 MB zombie EPROCESS shells whose handles are held by third-party scanners.
+                    if (HasProcessExitedSafe(p))
+                    {
+                        p.Dispose();
+                        continue;
+                    }
+
                     if (mySession >= 0 && p.SessionId != mySession)
                     {
                         p.Dispose();
                         continue;
                     }
 
-                    // Never touch the background Windows Service supervisor (--service) or Session-1 SYSTEM Host (--service-host).
-                    if (Win32Interop.IsProcessOwnedBySystem((uint)p.Id))
+                    // Never touch SYSTEM processes (--service / --service-host) or processes whose token cannot be inspected.
+                    if (Win32Interop.TryIsProcessOwnedBySystem((uint)p.Id) != false)
                     {
                         p.Dispose();
                         continue;
                     }
 
                     var cmdArgs = Win32Interop.TryGetProcessCommandLineArgs((uint)p.Id);
-                    if (cmdArgs.Any(a =>
-                            string.Equals(a, "--service", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(a, "--service-host", StringComparison.OrdinalIgnoreCase)))
+                    if (cmdArgs.Count == 0 || cmdArgs.Any(IsNonGuiServiceFlag))
                     {
                         p.Dispose();
                         continue;
@@ -204,7 +239,6 @@ public partial class OpenUUApplication : System.Windows.Application
                 }
                 catch
                 {
-                    // If we cannot inspect a higher-privileged OpenUU process (e.g. SYSTEM service-host), skip it safely.
                     p.Dispose();
                     continue;
                 }
@@ -217,21 +251,30 @@ public partial class OpenUUApplication : System.Windows.Application
         return list;
     }
 
+    private static bool IsNonGuiServiceFlag(string arg)
+        => string.Equals(arg, "--service", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(arg, "--service-host", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(arg, "--install-service", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(arg, "--uninstall-service", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(arg, "--start-service", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(arg, "--stop-service", StringComparison.OrdinalIgnoreCase);
+
     private static bool HasProcessExitedSafe(Process p)
     {
         try { return p.HasExited; }
         catch { return true; }
     }
 
-    private static void TrySignalNamedEvent(string name)
+    private static bool TrySignalNamedEvent(string name)
     {
         try
         {
             using var ev = EventWaitHandle.OpenExisting(name);
-            ev.Set();
+            return ev.Set();
         }
         catch
         {
+            return false;
         }
     }
 

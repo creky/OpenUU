@@ -21,8 +21,16 @@ public static class OpenUUServiceConstants
     public const string HostStopEventName = @"Global\OpenUU.ServiceHost.Stop.v1";
     public const string TriggerSasEventName = @"Global\OpenUU.Service.TriggerSAS.v1";
 
-    public static string ProgramDataConfigDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "OpenUU");
+    public static string ProgramDataConfigDir
+    {
+        get
+        {
+            string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            if (string.IsNullOrWhiteSpace(baseDir))
+                baseDir = Environment.GetEnvironmentVariable("ProgramData") ?? @"C:\ProgramData";
+            return Path.Combine(baseDir, "OpenUU");
+        }
+    }
 
     public static string ProgramDataCacheDir => Path.Combine(ProgramDataConfigDir, "cache");
     public static string ProgramDataLogDir => Path.Combine(ProgramDataConfigDir, "Logs");
