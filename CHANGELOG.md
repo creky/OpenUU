@@ -4,6 +4,30 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.10.5-exp.2] - 2026-12-09 (Beta Pre-release / 预览版)
+
+### English
+
+#### 🎬 Fix Transparent / Blank Initial Remote Window When macOS Controls Windows 11
+- **Windows Hardware H.264/HEVC MFT First-Frame Sequence Header & Single-AU Output (`openuu_win_media.cpp`)**:
+  - Extracted `MF_MT_MPEG_SEQUENCE_HEADER` (`VPS` / `SPS` / `PPS`) and refreshed `GetOutputStreamInfo` on `MF_E_TRANSFORM_STREAM_CHANGE` (required by GPU hardware MFTs such as NVIDIA NVENC on 2K/4K >2048px desktops and Windows 11 26H2).
+  - Preserved async MFT `METransformHaveOutput` counts, continued waiting for the initial IDR output right after `MF_E_TRANSFORM_STREAM_CHANGE`, and emitted strictly one encoded picture (Access Unit) per packet so `IDR + P-frame` samples are never concatenated into a single buffer.
+- **macOS Video Renderer AU Splitting, Attachment Alignment & Self-Healing Keyframe Watchdog (`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`)**:
+  - Synced `stream_quality` (`prefer_hevc`) immediately on initial host connection (on both macOS and Windows clients) instead of waiting for a manual quality menu click.
+  - Added H.264 (`first_mb_in_slice == 0`) / HEVC (`first_slice_segment_in_pic_flag == 1`) Access-Unit splitting so even concatenated multi-frame packets from older Windows hosts decode on the first frame, gated sample enqueue until `@MainActor` attaches `controlTimebase` with GOP cache replay, and added a `350ms / 850ms / 1650ms` `isReadyForDisplay` blank-window watchdog that automatically flushes and requests a fresh IDR keyframe.
+- Includes all features and fixes from `v0.10.5-exp.1` (native Linux client & host #1/#26, physical-LAN Mode C #36 & Android LAN screen-off #34, 10-language localization #37, and Web mobile soft-keyboard input #35).
+
+### 简体中文
+
+#### 🎬 修复 macOS 远控 Windows 11（2K/4K 高分屏及 26H2）首连窗口透明无画面、需点一下画质菜单才显示的问题
+- **Windows 硬件 H.264/HEVC MFT 首帧序列头提取与单帧独立输出（`openuu_win_media.cpp`）**：
+  - 在异步 GPU 硬件编码器（如 2K/4K 超 2048px 桌面及 Win11 26H2 下的 NVENC MFT）首次输出触发 `MF_E_TRANSFORM_STREAM_CHANGE` 时，同步提取 `MF_MT_MPEG_SEQUENCE_HEADER`（`VPS` / `SPS` / `PPS`）并刷新输出流缓冲区信息。
+  - 修复异步 MFT `METransformHaveOutput` 事件计数与 `STREAM_CHANGE` 后的首帧等待逻辑，严格保证单次编码输出仅封装单帧（单个 Access Unit），杜绝首帧 IDR 与后续 P 帧粘连进同一网络包导致 Apple VideoToolbox 静默丢帧。
+- **macOS 渲染层防粘包拆分、挂载时序对齐与未出画关键帧自愈（`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`）**：
+  - 修复 macOS 与 Windows 控制端在默认「自动」画质下首连漏发 `stream_quality`（`prefer_hevc`）的问题，无需再手动点击顶栏「自动」菜单即可在连接建立时立即生效。
+  - 新增 H.264（`first_mb_in_slice == 0`）/ HEVC（`first_slice_segment_in_pic_flag == 1`）按帧（Access Unit）拆分逻辑（向后兼容旧版 Windows 被控端首帧直出），对齐主线程 `controlTimebase` 挂载后的首组 GOP 回放，并新增 `350ms / 850ms / 1650ms` `isReadyForDisplay` 空白窗口自愈看门狗，未出画或解码异常时自动 `flush` 并跨进程重请求 IDR 关键帧。
+- 同步包含 `v0.10.5-exp.1` 的全部特性与修复（原生 Linux 主控/被控端 #1/#26、物理局域网方案C门禁 #36 与 Android 局域网熄屏被控 #34、全平台 10 语言核心状态翻译 #37、Web 手机软键盘输入 #35）。
+
 ## [v0.10.5-exp.1] - 2026-12-09 (Beta Pre-release / 预览版)
 
 ### English

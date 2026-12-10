@@ -338,21 +338,18 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     Phase = RemoteSessionPhase.Connected;
                     AudioPlayer.SetMuted(_isAudioMuted);
                     Bridge.SendAudioControl(enabled: !_isAudioMuted, muteHost: _muteHostSpeakers);
-                    // Send HEVC capability & any pre-selected quality preset before RequestAppList / StartSession.
+                    // Send HEVC capability & initial quality preference before RequestAppList / StartSession.
                     bool hevcSupported = VideoDisplayRenderer.ProbeHevcDecoderSupported();
-                    if (!hevcSupported || QualityMode != 0)
-                    {
-                        Bridge.SendStreamQuality(
-                            qualityMode: QualityMode,
-                            maxLongEdge: 0,
-                            maxFps: 0,
-                            maxBitrateKbps: 0,
-                            preferHevc: PreferHevc && hevcSupported,
-                            hevcUnsupported: !hevcSupported
-                        );
-                        if (!hevcSupported)
-                            OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
-                    }
+                    Bridge.SendStreamQuality(
+                        qualityMode: QualityMode,
+                        maxLongEdge: 0,
+                        maxFps: 0,
+                        maxBitrateKbps: 0,
+                        preferHevc: PreferHevc && hevcSupported,
+                        hevcUnsupported: !hevcSupported
+                    );
+                    if (!hevcSupported)
+                        OpenUULogger.Shared.Info("VIDEO", $"[{Alias}] HEVC decoder unavailable; requested H.264 stream from host");
                     Bridge.RequestAppList();
 
                     string remoteDevId = Bridge.GetIdentitySnapshot()?.TrustedPeers.FirstOrDefault()?.DeviceId ?? "";

@@ -33,6 +33,7 @@ protocol ProxyInputSink: AnyObject {
     func sendTextCommit(windowID: UInt32, text: String)
     func sendResizeWindow(windowID: UInt32, width: Float, height: Float)
     func sendFileBlob(windowID: UInt32, x: Float, y: Float, fileURL: URL)
+    func requestKeyframe(windowID: UInt32)
 }
 
 extension ProxyInputSink {
@@ -143,6 +144,7 @@ struct ProxyToParentControl: Codable, Sendable {
         case toggleAudioMute
         case setQualityMode
         case setHostScreenOff
+        case requestKeyframe
         case windowClosedByUser
         case cancelIncomingBlob
         case reopenRequested
@@ -912,6 +914,16 @@ final class IPCProxyInputSink: ProxyInputSink {
                 x: x,
                 y: y,
                 filePaths: [fileURL.path]
+            )
+        )
+    }
+
+    func requestKeyframe(windowID: UInt32) {
+        guard windowID != 0 else { return }
+        client.sendControl(
+            ProxyToParentControl(
+                kind: .requestKeyframe,
+                windowID: windowID
             )
         )
     }

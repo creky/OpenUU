@@ -90,6 +90,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var lastRemoteResizeSentAt: CFAbsoluteTime = 0
     private var lastUserResizeEndedAt: CFAbsoluteTime = 0
     private var settleAspectTask: Task<Void, Never>?
+    private var displayReadyWatchdogTask: Task<Void, Never>?
 
     init(
         bridge: any ProxyInputSink,
@@ -146,6 +147,14 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         }
         interactiveView.onSendWindowsQuickKey = { [weak self] action in
             self?.sendWindowsQuickKey(action)
+        }
+        if renderer.onRequestKeyframe == nil {
+            renderer.onRequestKeyframe = { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.currentWindowID != 0 else { return }
+                    self.bridge.requestKeyframe(windowID: self.currentWindowID)
+                }
+            }
         }
     }
 
@@ -331,6 +340,8 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
 
     func closeProgrammatically() {
         isClosingProgrammatically = true
+        displayReadyWatchdogTask?.cancel()
+        displayReadyWatchdogTask = nil
         systemShortcutTap?.stop()
         systemShortcutTap = nil
         teardownDetachedBar()
@@ -338,6 +349,8 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        displayReadyWatchdogTask?.cancel()
+        displayReadyWatchdogTask = nil
         systemShortcutTap?.stop()
         systemShortcutTap = nil
         teardownDetachedBar()
@@ -349,6 +362,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         if !isFloatingPopover && currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID {
             syncSystemShortcutTapState()
+        }
+        if currentWindowID != 0, isDisplayLayerStillBlank() {
+            armDisplayReadyWatchdog()
         }
     }
 
@@ -631,6 +647,37 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             if !isFloatingPopover && win.isVisible {
                 ensureDetachedBarAttached()
                 repositionDetachedBar()
+            }
+            if wasFirstAutoSize || windowIDChanged {
+                armDisplayReadyWatchdog()
+            }
+        }
+    }
+
+    private func isDisplayLayerStillBlank() -> Bool {
+        if renderer.displayLayer.sampleBufferRenderer.status == .failed {
+            return true
+        }
+        if #available(macOS 14.4, *) {
+            return !renderer.displayLayer.isReadyForDisplay
+        }
+        return false
+    }
+
+    private func armDisplayReadyWatchdog() {
+        displayReadyWatchdogTask?.cancel()
+        displayReadyWatchdogTask = Task { @MainActor [weak self] in
+            for delayMs in [350, 500, 800] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard let self, !Task.isCancelled, !self.isClosingProgrammatically,
+                      self.currentWindowID != 0,
+                      let win = self.window, win.isVisible else {
+                    return
+                }
+                if !self.isDisplayLayerStillBlank() {
+                    return
+                }
+                self.renderer.flushAndRequestKeyframe()
             }
         }
     }

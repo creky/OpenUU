@@ -195,13 +195,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
                     self.phase = .connected
                     self.audioPlayer.setMuted(self.isAudioMuted)
                     self.bridge.sendAudioControl(enabled: !self.isAudioMuted, muteHost: self.muteHostSpeakers)
-                    if self.qualityMode != .auto || !self.preferHEVC {
-                        self.bridge.sendStreamQuality(
-                            qualityMode: self.qualityMode.rawValue,
-                            preferHEVC: self.preferHEVC,
-                            hevcUnsupported: false
-                        )
-                    }
+                    self.bridge.sendStreamQuality(
+                        qualityMode: self.qualityMode.rawValue,
+                        preferHEVC: self.preferHEVC,
+                        hevcUnsupported: false
+                    )
                     self.bridge.requestAppList()
                     let remoteDevID = self.bridge.getIdentitySnapshot()?.trusted_peers.first?.device_id ?? ""
                     self.onConnected?(self, rawName, remoteDevID)
@@ -509,6 +507,11 @@ final class RemotePeerSession: ObservableObject, Identifiable {
         case .setHostScreenOff:
             if let targetOff = msg.boolValue {
                 bridge.sendHostScreenPowerRequest(screenOff: targetOff)
+            }
+
+        case .requestKeyframe:
+            if let winID = msg.windowID, winID != 0, !locallyClosedWindows.contains(winID) {
+                bridge.requestKeyframe(windowID: winID)
             }
 
         case .cancelIncomingBlob:

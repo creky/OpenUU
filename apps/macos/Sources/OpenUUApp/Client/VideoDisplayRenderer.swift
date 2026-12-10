@@ -36,6 +36,7 @@ final class FastVideoRouter: @unchecked Sendable {
     private var entries: [UInt32: Entry] = [:]
     private var suppressedWindowIDs: Set<UInt32> = []
     private var isWanMode: Bool = false
+    var onRequestKeyframe: (@Sendable (UInt32) -> Void)?
 
     func setWanJitterMode(_ enabled: Bool) {
         lock.lock()
@@ -54,10 +55,30 @@ final class FastVideoRouter: @unchecked Sendable {
         if let existing = entries[windowID] {
             return existing.renderer
         }
-        let created = VideoDisplayRenderer()
-        created.setWanJitterMode(isWanMode)
+        let created = makeRendererLocked(for: windowID)
         entries[windowID] = Entry(renderer: created, width: 0, height: 0, hasSyncedWindow: false)
         return created
+    }
+
+    private func makeRendererLocked(for windowID: UInt32) -> VideoDisplayRenderer {
+        let created = VideoDisplayRenderer()
+        created.setWanJitterMode(isWanMode)
+        let kfHandler = onRequestKeyframe
+        created.onRequestKeyframe = { [weak self] in
+            if let kfHandler {
+                kfHandler(windowID)
+            } else {
+                self?.invokeKeyframeCallback(for: windowID)
+            }
+        }
+        return created
+    }
+
+    private func invokeKeyframeCallback(for windowID: UInt32) {
+        lock.lock()
+        let cb = onRequestKeyframe
+        lock.unlock()
+        cb?(windowID)
     }
 
     /// Enqueues the video packet directly onto the window's renderQueue in strict FIFO order.
@@ -79,8 +100,7 @@ final class FastVideoRouter: @unchecked Sendable {
             }
             targetRenderer = existing.renderer
         } else {
-            let created = VideoDisplayRenderer()
-            created.setWanJitterMode(isWanMode)
+            let created = makeRendererLocked(for: packet.windowID)
             entries[packet.windowID] = Entry(
                 renderer: created,
                 width: packet.width,
@@ -154,9 +174,19 @@ final class FastVideoRouter: @unchecked Sendable {
 /// - Smoothly micro-paces Wi-Fi / QUIC packet bursts across consecutive VSync intervals (`+12ms` spacing, capped at `38ms` max lead)
 ///   so burst frames are never overwritten before VSync by `DisplayImmediately`.
 final class VideoDisplayRenderer: @unchecked Sendable {
+    private struct AccessUnitSlices {
+        var ranges: [Range<Int>]
+        var totalAVCCLen: Int
+        var isIDR: Bool
+    }
+
     let displayLayer = AVSampleBufferDisplayLayer()
     private nonisolated(unsafe) var sbRenderer: AVSampleBufferVideoRenderer?
     private nonisolated(unsafe) var controlTimebase: CMTimebase?
+    private var isConfiguredOnMainActor: Bool = false
+    private var cachedGopPackets: [EncodedVideoPacket] = []
+    private var sawPacketBeforeKeyframe: Bool = false
+    private var lastKeyframeRequestAt: CFAbsoluteTime = 0
     private var lastScheduledPTS: Double = 0
     private var formatDescription: CMVideoFormatDescription?
     private var lastVPS: Data?
@@ -167,6 +197,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "ren.onekb.openuu.render", qos: .userInteractive)
 
     var onTelemetryUpdated: ((VideoStreamTelemetry) -> Void)?
+    var onRequestKeyframe: (@Sendable () -> Void)?
     private var statsWindowStartAt: CFAbsoluteTime = 0
     private var statsFramesInWindow: Int = 0
     private var statsBytesInWindow: Int = 0
@@ -216,10 +247,46 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         displayLayer.minificationFilter = .trilinear
         displayLayer.magnificationFilter = .linear
         displayLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
-        sbRenderer = displayLayer.sampleBufferRenderer
+        nonisolated(unsafe) let renderer = displayLayer.sampleBufferRenderer
+        sbRenderer = renderer
         if let tb = controlTimebase {
             displayLayer.controlTimebase = tb
         }
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            self.sbRenderer = renderer
+            let wasConfigured = self.isConfiguredOnMainActor
+            self.isConfiguredOnMainActor = true
+            if !wasConfigured {
+                if !self.cachedGopPackets.isEmpty {
+                    self.lastScheduledPTS = 0
+                    let snapshot = self.cachedGopPackets
+                    for pkt in snapshot {
+                        self.processAnnexB(packet: pkt, cachePacket: false)
+                    }
+                } else if self.sawPacketBeforeKeyframe {
+                    self.maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent())
+                }
+            }
+        }
+    }
+
+    func flushAndRequestKeyframe() {
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            self.lastScheduledPTS = 0
+            self.cachedGopPackets.removeAll(keepingCapacity: true)
+            self.sbRenderer?.flush()
+            self.maybeRequestKeyframe(now: CFAbsoluteTimeGetCurrent(), force: true)
+        }
+    }
+
+    private func maybeRequestKeyframe(now: CFAbsoluteTime, force: Bool = false) {
+        if !force && (now - lastKeyframeRequestAt) < 0.35 {
+            return
+        }
+        lastKeyframeRequestAt = now
+        onRequestKeyframe?()
     }
 
     func setWanJitterMode(_ enabled: Bool) {
@@ -231,11 +298,11 @@ final class VideoDisplayRenderer: @unchecked Sendable {
 
     func enqueue(packet: EncodedVideoPacket) {
         renderQueue.async { [weak self] in
-            self?.processAnnexB(packet: packet)
+            self?.processAnnexB(packet: packet, cachePacket: true)
         }
     }
 
-    private func processAnnexB(packet: EncodedVideoPacket) {
+    private func processAnnexB(packet: EncodedVideoPacket, cachePacket: Bool) {
         let startTime = CFAbsoluteTimeGetCurrent()
         let data = packet.data
         let ranges = splitAnnexBRanges(data)
@@ -245,13 +312,13 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         var vps: Data?
         var sps: Data?
         var pps: Data?
-        var sliceRanges: [Range<Int>] = []
-        sliceRanges.reserveCapacity(ranges.count)
-        var totalAVCCLen = 0
+        var accessUnits: [AccessUnitSlices] = []
+        accessUnits.reserveCapacity(2)
 
         data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
             for range in ranges {
+                guard range.lowerBound < range.upperBound else { continue }
                 let firstByte = base[range.lowerBound]
                 if isHEVC {
                     let naluType = (firstByte >> 1) & 0x3F
@@ -263,8 +330,22 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                     case 34:
                         pps = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
                     case 0...9, 16...21:
-                        sliceRanges.append(range)
-                        totalAVCCLen += 4 + range.count
+                        let sliceIsIDR = (16...21).contains(naluType)
+                        // ITU-T H.265 §7.3.6.1: MSB of byte 2 (immediately after 2-byte NALU header) is
+                        // `first_slice_segment_in_pic_flag` (1 = starts a new picture / Access Unit).
+                        let startsNewPic = range.count < 3 || (base[range.lowerBound + 2] & 0x80) != 0
+                        if accessUnits.isEmpty || startsNewPic || accessUnits[accessUnits.count - 1].isIDR != sliceIsIDR {
+                            accessUnits.append(
+                                AccessUnitSlices(
+                                    ranges: [range],
+                                    totalAVCCLen: 4 + range.count,
+                                    isIDR: sliceIsIDR
+                                )
+                            )
+                        } else {
+                            accessUnits[accessUnits.count - 1].ranges.append(range)
+                            accessUnits[accessUnits.count - 1].totalAVCCLen += 4 + range.count
+                        }
                     default:
                         break
                     }
@@ -276,8 +357,22 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                     case 8:
                         pps = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
                     case 1, 5:
-                        sliceRanges.append(range)
-                        totalAVCCLen += 4 + range.count
+                        let sliceIsIDR = (naluType == 5)
+                        // ITU-T H.264 §7.3.3: MSB of byte 1 (immediately after 1-byte NALU header) is
+                        // Exp-Golomb `first_mb_in_slice == 0` (leading `1` bit = starts a new picture / Access Unit).
+                        let startsNewPic = range.count < 2 || (base[range.lowerBound + 1] & 0x80) != 0
+                        if accessUnits.isEmpty || startsNewPic || accessUnits[accessUnits.count - 1].isIDR != sliceIsIDR {
+                            accessUnits.append(
+                                AccessUnitSlices(
+                                    ranges: [range],
+                                    totalAVCCLen: 4 + range.count,
+                                    isIDR: sliceIsIDR
+                                )
+                            )
+                        } else {
+                            accessUnits[accessUnits.count - 1].ranges.append(range)
+                            accessUnits[accessUnits.count - 1].totalAVCCLen += 4 + range.count
+                        }
                     default:
                         break
                     }
@@ -305,12 +400,64 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             }
         }
 
-        guard let formatDesc = formatDescription,
-              !sliceRanges.isEmpty,
-              totalAVCCLen > 0 else {
+        let hasInlineIDR = accessUnits.contains(where: \.isIDR)
+        if cachePacket {
+            let isKey = ((packet.flags & 0x01) != 0) || hasInlineIDR
+            if isKey {
+                cachedGopPackets.removeAll(keepingCapacity: true)
+                cachedGopPackets.append(packet)
+                sawPacketBeforeKeyframe = false
+            } else if !cachedGopPackets.isEmpty && cachedGopPackets.count < 24 {
+                cachedGopPackets.append(packet)
+            } else if cachedGopPackets.isEmpty && !accessUnits.isEmpty {
+                sawPacketBeforeKeyframe = true
+            }
+        }
+
+        guard isConfiguredOnMainActor else {
             return
         }
 
+        guard let formatDesc = formatDescription else {
+            if !accessUnits.isEmpty {
+                maybeRequestKeyframe(now: startTime)
+            }
+            return
+        }
+
+        guard !accessUnits.isEmpty else {
+            return
+        }
+
+        for au in accessUnits where au.totalAVCCLen > 0 && !au.ranges.isEmpty {
+            enqueueAccessUnit(
+                au,
+                data: data,
+                formatDesc: formatDesc,
+                packetIsKeyframe: ((packet.flags & 0x01) != 0) || au.isIDR,
+                startTime: startTime
+            )
+        }
+
+        let endTime = CFAbsoluteTimeGetCurrent()
+        let decodeMs = max(0, (endTime - startTime) * 1000.0)
+        recordFrameTelemetry(
+            packet: packet,
+            formatDesc: formatDesc,
+            decodeMs: decodeMs,
+            wasSuppressed: false,
+            now: endTime
+        )
+    }
+
+    private func enqueueAccessUnit(
+        _ au: AccessUnitSlices,
+        data: Data,
+        formatDesc: CMVideoFormatDescription,
+        packetIsKeyframe: Bool,
+        startTime: CFAbsoluteTime
+    ) {
+        let totalAVCCLen = au.totalAVCCLen
         var blockBuffer: CMBlockBuffer?
         let status = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
@@ -337,7 +484,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         data.withUnsafeBytes { rawBuf in
             guard let srcBase = rawBuf.baseAddress else { return }
             var writeOffset = 0
-            for range in sliceRanges {
+            for range in au.ranges {
                 let naluLen = range.count
                 var lenBE = UInt32(naluLen).bigEndian
                 memcpy(dstPtr.advanced(by: writeOffset), &lenBE, 4)
@@ -348,7 +495,6 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         let isFirstFrame = (lastScheduledPTS == 0)
-        let isKeyframe = (packet.flags & 0x01) != 0
         let nowSec = controlTimebase.map { CMTimebaseGetTime($0).seconds }
             ?? CMClockGetTime(CMClockGetHostTimeClock()).seconds
 
@@ -359,7 +505,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             scheduledSec = nowSec + 0.002
         } else {
             let backlog = lastScheduledPTS - nowSec
-            if isKeyframe && backlog > flushThreshold {
+            if packetIsKeyframe && backlog > flushThreshold {
                 // Fresh IDR keyframe arrived while old burst frames are queued: jump directly to present.
                 shouldFlushBeforeEnqueue = true
                 scheduledSec = nowSec + 0.002
@@ -401,21 +547,18 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
 
         if let renderer = sbRenderer {
-            if renderer.status == .failed || shouldFlushBeforeEnqueue {
+            if renderer.status == .failed {
+                renderer.flush()
+                if !packetIsKeyframe {
+                    lastScheduledPTS = 0
+                    maybeRequestKeyframe(now: startTime)
+                    return
+                }
+            } else if shouldFlushBeforeEnqueue {
                 renderer.flush()
             }
             renderer.enqueue(sampleBuffer)
         }
-
-        let endTime = CFAbsoluteTimeGetCurrent()
-        let decodeMs = max(0, (endTime - startTime) * 1000.0)
-        recordFrameTelemetry(
-            packet: packet,
-            formatDesc: formatDesc,
-            decodeMs: decodeMs,
-            wasSuppressed: false,
-            now: endTime
-        )
     }
 
     private func recordFrameTelemetry(

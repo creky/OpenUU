@@ -647,6 +647,12 @@ final class DockProxyRunner: NSObject, NSApplicationDelegate {
         }
 
         let router = fastVideoRouter
+        router.onRequestKeyframe = { [weak self] winID in
+            guard winID != 0 else { return }
+            self?.ipcClient.sendControl(
+                ProxyToParentControl(kind: .requestKeyframe, windowID: winID)
+            )
+        }
         ipcClient.onVideoPacket = { [weak self] packet in
             let needsWindowSync = router.routeAndEnqueue(packet)
             if needsWindowSync {

@@ -440,6 +440,8 @@ struct OpenUUWinEncoder {
     bool providesOutputSamples = false;
     DWORD outputSampleSize = 0;
     bool forceNextKeyframe = true;
+    bool emittedFirstFrame = false;
+    int32_t pendingAsyncOutputs = 0;
 
     std::vector<uint8_t> cachedVps;
     std::vector<uint8_t> cachedSps;
@@ -654,6 +656,30 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
 
 namespace {
 
+void extract_encoder_sequence_header(OpenUUWinEncoder *enc, uint8_t targetCodec, IMFMediaType *mt) {
+    if (!enc || !mt) return;
+    UINT8 *seqBlob = nullptr;
+    UINT32 seqLen = 0;
+    if (SUCCEEDED(mt->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER, &seqBlob, &seqLen)) && seqBlob && seqLen > 4) {
+        auto nalus = split_annexb_nalus(seqBlob, seqLen);
+        for (const auto &n : nalus) {
+            if (n.len == 0) continue;
+            uint8_t b0 = seqBlob[n.offset];
+            if (targetCodec == 2) {
+                uint8_t t = (b0 >> 1) & 0x3F;
+                if (t == 32) enc->cachedVps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
+                else if (t == 33) enc->cachedSps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
+                else if (t == 34) enc->cachedPps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
+            } else {
+                uint8_t t = b0 & 0x1F;
+                if (t == 7) enc->cachedSps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
+                else if (t == 8) enc->cachedPps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
+            }
+        }
+        CoTaskMemFree(seqBlob);
+    }
+}
+
 bool try_init_encoder_mft(
     OpenUUWinEncoder *enc,
     uint8_t targetCodec,
@@ -864,26 +890,7 @@ bool try_init_encoder_mft(
         // Extract initial SPS/PPS sequence header if exposed on output media type
         ComPtr<IMFMediaType> curOut;
         if (SUCCEEDED(mft->GetOutputCurrentType(outId, &curOut)) && curOut) {
-            UINT8 *seqBlob = nullptr;
-            UINT32 seqLen = 0;
-            if (SUCCEEDED(curOut->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER, &seqBlob, &seqLen)) && seqBlob && seqLen > 4) {
-                auto nalus = split_annexb_nalus(seqBlob, seqLen);
-                for (const auto &n : nalus) {
-                    if (n.len == 0) continue;
-                    uint8_t b0 = seqBlob[n.offset];
-                    if (targetCodec == 2) {
-                        uint8_t t = (b0 >> 1) & 0x3F;
-                        if (t == 32) enc->cachedVps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
-                        else if (t == 33) enc->cachedSps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
-                        else if (t == 34) enc->cachedPps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
-                    } else {
-                        uint8_t t = b0 & 0x1F;
-                        if (t == 7) enc->cachedSps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
-                        else if (t == 8) enc->cachedPps.assign(seqBlob + n.offset, seqBlob + n.offset + n.len);
-                    }
-                }
-                CoTaskMemFree(seqBlob);
-            }
+            extract_encoder_sequence_header(enc, targetCodec, curOut.Get());
         }
 
         enc->mft = mft;
@@ -1111,6 +1118,7 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
     inSample->SetSampleTime(static_cast<LONGLONG>(timestamp_us) * 10); // 100-ns units
     inSample->SetSampleDuration(10000000LL / std::max(1, enc->fps));
 
+    const bool requestedKeyframe = enc->forceNextKeyframe || !enc->emittedFirstFrame;
     if (enc->forceNextKeyframe) {
         enc->forceNextKeyframe = false;
         if (enc->codecApi) {
@@ -1119,40 +1127,53 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
     }
 
     if (enc->isAsync && enc->eventGen) {
-        // Drain pending events until NeedInput or HaveOutput
+        // Drain pending events until NeedInput while preserving any queued HaveOutput count!
         for (int spin = 0; spin < 20; ++spin) {
             ComPtr<IMFMediaEvent> ev;
             HRESULT evHr = enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
             if (FAILED(evHr) || !ev) break;
             MediaEventType met = MEUnknown;
             ev->GetType(&met);
-            if (met == METransformNeedInput) break;
+            if (met == METransformHaveOutput) {
+                enc->pendingAsyncOutputs++;
+            } else if (met == METransformNeedInput) {
+                break;
+            }
         }
     }
 
     HRESULT hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample.Get(), 0);
     if (FAILED(hrIn) && hrIn != MF_E_NOTACCEPTING) {
+        if (requestedKeyframe) enc->forceNextKeyframe = true;
         return -5;
     }
 
     std::vector<uint8_t> rawAnnexB;
     bool sampleCleanPoint = false;
+    bool gotEncodedSample = false;
+    const int maxWaitMs = requestedKeyframe ? 30 : 15;
 
-    for (int iter = 0; iter < 8; ++iter) {
+    for (int iter = 0; iter < 8 && !gotEncodedSample; ++iter) {
         if (enc->isAsync && enc->eventGen) {
             bool hasOutput = false;
-            for (int waitIdx = 0; waitIdx < 15; ++waitIdx) {
-                ComPtr<IMFMediaEvent> ev;
-                if (SUCCEEDED(enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev)) && ev) {
-                    MediaEventType met = MEUnknown;
-                    ev->GetType(&met);
-                    if (met == METransformHaveOutput) {
-                        hasOutput = true;
-                        break;
+            if (enc->pendingAsyncOutputs > 0) {
+                enc->pendingAsyncOutputs--;
+                hasOutput = true;
+            } else {
+                for (int waitIdx = 0; waitIdx < maxWaitMs; ++waitIdx) {
+                    ComPtr<IMFMediaEvent> ev;
+                    if (SUCCEEDED(enc->eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev)) && ev) {
+                        MediaEventType met = MEUnknown;
+                        ev->GetType(&met);
+                        if (met == METransformHaveOutput) {
+                            hasOutput = true;
+                            break;
+                        }
                     }
+                    // Continue waiting even on iter > 0 right after MF_E_TRANSFORM_STREAM_CHANGE so Frame #0's
+                    // IDR sample is returned immediately rather than spilling into Frame #1!
+                    Sleep(1);
                 }
-                if (iter == 0) Sleep(1);
-                else break;
             }
             if (!hasOutput) break;
         }
@@ -1179,6 +1200,19 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
             ComPtr<IMFMediaType> newOutType;
             if (SUCCEEDED(enc->mft->GetOutputAvailableType(enc->outputStreamId, 0, &newOutType)) && newOutType) {
                 enc->mft->SetOutputType(enc->outputStreamId, newOutType.Get(), 0);
+                extract_encoder_sequence_header(enc, enc->codec, newOutType.Get());
+            }
+            ComPtr<IMFMediaType> curOut;
+            if (SUCCEEDED(enc->mft->GetOutputCurrentType(enc->outputStreamId, &curOut)) && curOut) {
+                extract_encoder_sequence_header(enc, enc->codec, curOut.Get());
+            }
+            MFT_OUTPUT_STREAM_INFO outStreamInfo = {};
+            if (SUCCEEDED(enc->mft->GetOutputStreamInfo(enc->outputStreamId, &outStreamInfo))) {
+                enc->providesOutputSamples =
+                    (outStreamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+                if (outStreamInfo.cbSize > 0) {
+                    enc->outputSampleSize = outStreamInfo.cbSize;
+                }
             }
             continue;
         }
@@ -1200,7 +1234,10 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
                 BYTE *ptr = nullptr;
                 DWORD curLen = 0;
                 if (SUCCEEDED(contig->Lock(&ptr, nullptr, &curLen)) && ptr && curLen > 0) {
-                    rawAnnexB.insert(rawAnnexB.end(), ptr, ptr + curLen);
+                    // Emit strictly ONE encoded picture (Access Unit) per packet so client VTDecompressionSession /
+                    // AVSampleBufferDisplayLayer never receives two frames concatenated into one CMSampleBuffer!
+                    rawAnnexB.assign(ptr, ptr + curLen);
+                    gotEncodedSample = true;
                     contig->Unlock();
                 }
             }
@@ -1211,16 +1248,23 @@ OPENUU_MEDIA_API int32_t openuu_encoder_encode_bgra(
     }
 
     if (hrIn == MF_E_NOTACCEPTING) {
-        // Retry input now that output was drained
-        enc->mft->ProcessInput(enc->inputStreamId, inSample.Get(), 0);
+        // Retry input now that an output sample was drained
+        hrIn = enc->mft->ProcessInput(enc->inputStreamId, inSample.Get(), 0);
     }
 
     if (rawAnnexB.empty()) {
+        if (requestedKeyframe && !enc->emittedFirstFrame) {
+            enc->forceNextKeyframe = true;
+        }
         return 0;
     }
 
+    const bool isFirstOutput = !enc->emittedFirstFrame;
+    enc->emittedFirstFrame = true;
+
     auto nalus = split_annexb_nalus(rawAnnexB.data(), rawAnnexB.size());
-    bool hasVps = false, hasSps = false, hasPps = false, isIdr = sampleCleanPoint;
+    bool hasVps = false, hasSps = false, hasPps = false;
+    bool isIdr = sampleCleanPoint || isFirstOutput;
 
     for (const auto &n : nalus) {
         if (n.len == 0) continue;
