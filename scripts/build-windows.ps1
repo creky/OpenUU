@@ -60,25 +60,69 @@ if (-not (Test-Path $coreDllSrc)) {
 }
 Copy-Item -Force $coreDllSrc (Join-Path $nativeOutDir "openuu_core.dll")
 
+$csprojPath = Join-Path $RootDir "apps\windows\OpenUUApp\OpenUUApp.csproj"
+[xml]$csprojXml = Get-Content $csprojPath -Encoding UTF8
+$appVersion = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
+if (-not $appVersion) { $appVersion = "0.10.7" }
+
+$verNums = ($appVersion -split '[\.-]' | Select-Object -First 3)
+$vMaj = if ($verNums.Count -ge 1) { [int]$verNums[0] } else { 0 }
+$vMin = if ($verNums.Count -ge 2) { [int]$verNums[1] } else { 0 }
+$vPat = if ($verNums.Count -ge 3) { [int]$verNums[2] } else { 0 }
+
 Write-Host "==> 2/5 Building openuu_win_media.dll (Media Foundation & DXGI/DWM helper)..."
 $cppSrc = Join-Path $RootDir "apps\windows\native\openuu_win_media.cpp"
 $mediaDllOut = Join-Path $nativeOutDir "openuu_win_media.dll"
+$mediaRcPath = Join-Path $nativeOutDir "openuu_win_media.rc"
+@"
+1 VERSIONINFO
+FILEVERSION $vMaj,$vMin,$vPat,0
+PRODUCTVERSION $vMaj,$vMin,$vPat,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x2L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "OpenUU\0"
+            VALUE "FileDescription", "OpenUU Windows Media & Capture Helper\0"
+            VALUE "FileVersion", "$vMaj.$vMin.$vPat.0\0"
+            VALUE "InternalName", "openuu_win_media.dll\0"
+            VALUE "OriginalFilename", "openuu_win_media.dll\0"
+            VALUE "ProductName", "OpenUU\0"
+            VALUE "ProductVersion", "$vMaj.$vMin.$vPat.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"@ | Set-Content -Encoding ascii $mediaRcPath
 
 $mingwClang = Get-Command "x86_64-w64-mingw32-clang++.exe" -ErrorAction SilentlyContinue
 $clang = Get-Command "clang++.exe" -ErrorAction SilentlyContinue
 $msvcCl = Get-Command "cl.exe" -ErrorAction SilentlyContinue
+$rcExe = Get-Command "rc.exe" -ErrorAction SilentlyContinue
+$windres = Get-Command "x86_64-w64-mingw32-windres.exe" -ErrorAction SilentlyContinue
+if (-not $windres) { $windres = Get-Command "llvm-windres.exe" -ErrorAction SilentlyContinue }
 
-if ($mingwClang) {
-    & $mingwClang.Source -O3 -std=c++17 -shared -DUNICODE -D_UNICODE `
-        $cppSrc -o $mediaDllOut `
-        -lmfplat -lmf -lmfuuid -ld3d11 -ldxgi -ldwmapi -lgdi32 -luser32 -lole32 -loleaut32 -lstrmiids -lwinmm -luuid `
-        "-static-libgcc" "-static-libstdc++" "-Wl,-Bstatic" "-lwinpthread" "-Wl,-Bdynamic"
-    if ($LASTEXITCODE -ne 0) { throw "x86_64-w64-mingw32-clang++ failed with exit code $LASTEXITCODE" }
-}
-elseif ($msvcCl) {
+if ($msvcCl) {
     Push-Location $nativeOutDir
     try {
-        & $msvcCl.Source /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /LD $cppSrc `
+        $resArgs = @()
+        if ($rcExe) {
+            $mediaResPath = Join-Path $nativeOutDir "openuu_win_media.res"
+            & $rcExe.Source /nologo /fo $mediaResPath $mediaRcPath
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $mediaResPath)) {
+                $resArgs += $mediaResPath
+            }
+        }
+        & $msvcCl.Source /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /LD $cppSrc @resArgs `
             /Fe:$mediaDllOut `
             mfplat.lib mf.lib mfuuid.lib d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib ole32.lib oleaut32.lib strmiids.lib winmm.lib uuid.lib
         if ($LASTEXITCODE -ne 0) { throw "MSVC cl.exe failed with exit code $LASTEXITCODE" }
@@ -86,6 +130,21 @@ elseif ($msvcCl) {
     finally {
         Pop-Location
     }
+}
+elseif ($mingwClang) {
+    $resArgs = @()
+    if ($windres) {
+        $mediaResObj = Join-Path $nativeOutDir "openuu_win_media.res.o"
+        & $windres.Source -i $mediaRcPath -o $mediaResObj -O coff
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $mediaResObj)) {
+            $resArgs += $mediaResObj
+        }
+    }
+    & $mingwClang.Source -O3 -std=c++17 -shared -DUNICODE -D_UNICODE `
+        $cppSrc @resArgs -o $mediaDllOut `
+        -lmfplat -lmf -lmfuuid -ld3d11 -ldxgi -ldwmapi -lgdi32 -luser32 -lole32 -loleaut32 -lstrmiids -lwinmm -luuid `
+        "-static-libgcc" "-static-libstdc++" "-Wl,-Bstatic" "-lwinpthread" "-Wl,-Bdynamic"
+    if ($LASTEXITCODE -ne 0) { throw "x86_64-w64-mingw32-clang++ failed with exit code $LASTEXITCODE" }
 }
 elseif ($clang) {
     & $clang.Source -O3 -std=c++17 -shared -DUNICODE -D_UNICODE `
@@ -96,11 +155,6 @@ elseif ($clang) {
 else {
     throw "No C++17 compiler found (install LLVM-MinGW or Visual Studio Build Tools)."
 }
-
-$csprojPath = Join-Path $RootDir "apps\windows\OpenUUApp\OpenUUApp.csproj"
-[xml]$csprojXml = Get-Content $csprojPath -Encoding UTF8
-$appVersion = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
-if (-not $appVersion) { $appVersion = "0.10.7" }
 
 function Test-PublishDirLocked([string]$Dir) {
     if (-not (Test-Path $Dir)) { return $false }
@@ -157,9 +211,10 @@ if ($env:OPENUU_WINDOWS_CERT_SHA1) {
     $signtool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
     if ($signtool) {
         Write-Host "==> Signing binaries with certificate $($env:OPENUU_WINDOWS_CERT_SHA1)..."
-        & $signtool.Source sign /sha1 $env:OPENUU_WINDOWS_CERT_SHA1 /fd SHA256 `
+        & $signtool.Source sign /sha1 $env:OPENUU_WINDOWS_CERT_SHA1 /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
             (Join-Path $publishDir "openuu_core.dll") `
             (Join-Path $publishDir "openuu_win_media.dll") `
+            (Join-Path $publishDir "OpenUU.dll") `
             (Join-Path $publishDir "OpenUU.exe")
     }
 }
@@ -199,7 +254,7 @@ if (-not $SkipInstaller) {
         if ($env:OPENUU_WINDOWS_CERT_SHA1) {
             $signtool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
             if ($signtool) {
-                & $signtool.Source sign /sha1 $env:OPENUU_WINDOWS_CERT_SHA1 /fd SHA256 $setupPath
+                & $signtool.Source sign /sha1 $env:OPENUU_WINDOWS_CERT_SHA1 /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setupPath
             }
         }
     }

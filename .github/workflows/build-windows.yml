@@ -5,13 +5,26 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      signing_policy:
+        description: 'SignPath signing policy'
+        required: true
+        default: 'test-signing'
+        type: choice
+        options:
+          - test-signing
+          - release-signing
+          - none
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      SIGNING_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_policy || 'release-signing' }}
 
     steps:
       - name: Checkout repository
@@ -44,24 +57,135 @@ jobs:
             choco install innosetup --no-progress -y
           }
 
-      - name: Build OpenUU Windows binaries and installer
+      - name: Build OpenUU Windows binaries (unsigned)
         shell: pwsh
         run: |
-          .\scripts\build-windows.ps1
+          .\scripts\build-windows.ps1 -SkipZip -SkipInstaller
 
-      - name: Stage Windows release artifacts
+      - name: Stage OpenUU binaries for SignPath signing
+        if: env.SIGNING_POLICY != 'none'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build\to-sign-binaries | Out-Null
+          foreach ($f in @("OpenUU.exe", "OpenUU.dll", "openuu_core.dll", "openuu_win_media.dll")) {
+            Copy-Item -Force "build\OpenUU-Windows\$f" "build\to-sign-binaries\$f"
+          }
+
+      - name: Upload unsigned binaries artifact
+        if: env.SIGNING_POLICY != 'none'
+        id: upload-unsigned-binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: openuu-unsigned-binaries
+          path: build/to-sign-binaries/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Sign OpenUU binaries via SignPath
+        if: env.SIGNING_POLICY != 'none'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: OpenUU
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: openuu-binaries
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: build/signed-binaries
+
+      - name: Apply signed binaries back into publish directory
+        if: env.SIGNING_POLICY != 'none'
+        shell: pwsh
+        run: |
+          $signedDir = "build\signed-binaries"
+          $zip = Get-ChildItem -Path $signedDir -Filter "*.zip" | Select-Object -First 1
+          if ($zip) {
+            Expand-Archive -Path $zip.FullName -DestinationPath "$signedDir\extracted" -Force
+            $srcDir = "$signedDir\extracted"
+          } else {
+            $srcDir = $signedDir
+          }
+          foreach ($f in @("OpenUU.exe", "OpenUU.dll", "openuu_core.dll", "openuu_win_media.dll")) {
+            $item = Get-ChildItem -Path $srcDir -Recurse -Filter $f | Select-Object -First 1
+            if (-not $item) { throw "Signed binary not found: $f" }
+            Copy-Item -Force $item.FullName "build\OpenUU-Windows\$f"
+            $sig = Get-AuthenticodeSignature "build\OpenUU-Windows\$f"
+            Write-Host "Verified signature on $f -> Status=$($sig.Status), Signer=$($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate) { throw "Missing signature on $f" }
+          }
+
+      - name: Package portable ZIP and Inno Setup installer
+        shell: pwsh
+        run: |
+          [xml]$csprojXml = Get-Content "apps\windows\OpenUUApp\OpenUUApp.csproj" -Encoding UTF8
+          $appVersion = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
+          if (-not $appVersion) { $appVersion = "0.10.7" }
+
+          $zipPath = "build\OpenUU-Windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "build\OpenUU-Windows\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $isccCmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $isccPath "/Q" "/DMyAppVersion=$appVersion" "/DPublishDir=$((Resolve-Path 'build\OpenUU-Windows').Path)" "/DOutputDir=$((Resolve-Path 'build').Path)" "apps\windows\installer\OpenUU.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+
+      - name: Upload unsigned installer artifact
+        if: env.SIGNING_POLICY != 'none'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: openuu-unsigned-installer
+          path: build/OpenUU-Windows-x64-Setup.exe
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Sign Windows installer via SignPath
+        if: env.SIGNING_POLICY != 'none'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: OpenUU
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: openuu-installer
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: build/signed-installer
+
+      - name: Stage final Windows release artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build\release-win-x64 | Out-Null
-          Copy-Item -Force build\OpenUU-Windows-x64-Setup.exe build\release-win-x64\
-          Copy-Item -Force build\OpenUU-Windows-x64.zip build\release-win-x64\
+          if ($env:SIGNING_POLICY -ne "none") {
+            $signedDir = "build\signed-installer"
+            $zip = Get-ChildItem -Path $signedDir -Filter "*.zip" | Select-Object -First 1
+            if ($zip) {
+              Expand-Archive -Path $zip.FullName -DestinationPath "$signedDir\extracted" -Force
+              $srcDir = "$signedDir\extracted"
+            } else {
+              $srcDir = $signedDir
+            }
+            $setupItem = Get-ChildItem -Path $srcDir -Recurse -Filter "OpenUU-Windows-x64-Setup.exe" | Select-Object -First 1
+            if (-not $setupItem) { throw "Signed installer not found" }
+            Copy-Item -Force $setupItem.FullName "build\release-win-x64\OpenUU-Windows-x64-Setup.exe"
+            $sig = Get-AuthenticodeSignature "build\release-win-x64\OpenUU-Windows-x64-Setup.exe"
+            Write-Host "Verified signature on Setup.exe -> Status=$($sig.Status), Signer=$($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate) { throw "Missing signature on Setup.exe" }
+          } else {
+            Copy-Item -Force "build\OpenUU-Windows-x64-Setup.exe" "build\release-win-x64\OpenUU-Windows-x64-Setup.exe"
+          }
+
+          Copy-Item -Force "build\OpenUU-Windows-x64.zip" "build\release-win-x64\OpenUU-Windows-x64.zip"
           Get-FileHash build\release-win-x64\* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii build\release-win-x64\SHA256SUMS-windows.txt
 
-      - name: Upload Windows build artifacts
+      - name: Upload final Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: openuu-windows-x64
           path: build/release-win-x64/
+          retention-days: 7
           if-no-files-found: error
