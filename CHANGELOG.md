@@ -4,31 +4,7 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.5-exp.2] - 2026-12-09 (Beta Pre-release / 预览版)
-
-### English
-
-#### 🎬 Fix Transparent / Blank Initial Remote Window When macOS Controls Windows 11
-- **Windows Hardware H.264/HEVC MFT First-Frame Sequence Header & Single-AU Output (`openuu_win_media.cpp`)**:
-  - Extracted `MF_MT_MPEG_SEQUENCE_HEADER` (`VPS` / `SPS` / `PPS`) and refreshed `GetOutputStreamInfo` on `MF_E_TRANSFORM_STREAM_CHANGE` (required by GPU hardware MFTs such as NVIDIA NVENC on 2K/4K >2048px desktops and Windows 11 26H2).
-  - Preserved async MFT `METransformHaveOutput` counts, continued waiting for the initial IDR output right after `MF_E_TRANSFORM_STREAM_CHANGE`, and emitted strictly one encoded picture (Access Unit) per packet so `IDR + P-frame` samples are never concatenated into a single buffer.
-- **macOS Video Renderer AU Splitting, Attachment Alignment & Self-Healing Keyframe Watchdog (`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`)**:
-  - Synced `stream_quality` (`prefer_hevc`) immediately on initial host connection (on both macOS and Windows clients) instead of waiting for a manual quality menu click.
-  - Added H.264 (`first_mb_in_slice == 0`) / HEVC (`first_slice_segment_in_pic_flag == 1`) Access-Unit splitting so even concatenated multi-frame packets from older Windows hosts decode on the first frame, gated sample enqueue until `@MainActor` attaches `controlTimebase` with GOP cache replay, and added a `350ms / 850ms / 1650ms` `isReadyForDisplay` blank-window watchdog that automatically flushes and requests a fresh IDR keyframe.
-- Includes all features and fixes from `v0.10.5-exp.1` (native Linux client & host #1/#26, physical-LAN Mode C #36 & Android LAN screen-off #34, 10-language localization #37, and Web mobile soft-keyboard input #35).
-
-### 简体中文
-
-#### 🎬 修复 macOS 远控 Windows 11（2K/4K 高分屏及 26H2）首连窗口透明无画面、需点一下画质菜单才显示的问题
-- **Windows 硬件 H.264/HEVC MFT 首帧序列头提取与单帧独立输出（`openuu_win_media.cpp`）**：
-  - 在异步 GPU 硬件编码器（如 2K/4K 超 2048px 桌面及 Win11 26H2 下的 NVENC MFT）首次输出触发 `MF_E_TRANSFORM_STREAM_CHANGE` 时，同步提取 `MF_MT_MPEG_SEQUENCE_HEADER`（`VPS` / `SPS` / `PPS`）并刷新输出流缓冲区信息。
-  - 修复异步 MFT `METransformHaveOutput` 事件计数与 `STREAM_CHANGE` 后的首帧等待逻辑，严格保证单次编码输出仅封装单帧（单个 Access Unit），杜绝首帧 IDR 与后续 P 帧粘连进同一网络包导致 Apple VideoToolbox 静默丢帧。
-- **macOS 渲染层防粘包拆分、挂载时序对齐与未出画关键帧自愈（`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`）**：
-  - 修复 macOS 与 Windows 控制端在默认「自动」画质下首连漏发 `stream_quality`（`prefer_hevc`）的问题，无需再手动点击顶栏「自动」菜单即可在连接建立时立即生效。
-  - 新增 H.264（`first_mb_in_slice == 0`）/ HEVC（`first_slice_segment_in_pic_flag == 1`）按帧（Access Unit）拆分逻辑（向后兼容旧版 Windows 被控端首帧直出），对齐主线程 `controlTimebase` 挂载后的首组 GOP 回放，并新增 `350ms / 850ms / 1650ms` `isReadyForDisplay` 空白窗口自愈看门狗，未出画或解码异常时自动 `flush` 并跨进程重请求 IDR 关键帧。
-- 同步包含 `v0.10.5-exp.1` 的全部特性与修复（原生 Linux 主控/被控端 #1/#26、物理局域网方案C门禁 #36 与 Android 局域网熄屏被控 #34、全平台 10 语言核心状态翻译 #37、Web 手机软键盘输入 #35）。
-
-## [v0.10.5-exp.1] - 2026-12-09 (Beta Pre-release / 预览版)
+## [v0.10.5] - 2026-12-09
 
 ### English
 
@@ -46,15 +22,19 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Added an explicit **"Allow Screen-Off on LAN"** toggle on the Android host card (disabled by default). When enabled over a verified physical LAN session, the physical display panel can be powered off via `SurfaceControl` / `DisplayControl` (Android 10–16) without triggering OS lockscreen sleep while virtual app windows continue streaming.
   - Added a phone screen-off / wake toggle button to macOS and Windows remote window capsule toolbars (and detached titlebars), with instant fail-safe screen wake on disconnect, link change, physical Power key press, notification action, or daemon exit.
 
-#### 🌐 Complete 10-Language GUI & Core Status Localization (#37)
-- **End-to-End Core Connection & Window Tag Translation**:
-  - Audited and localized all remaining `openuu-core` connection progress messages, NAT hole-punching / coordinator prompts, and window location tags (Minimized, Fullscreen, Virtual Display, External Display, Other Desktop) across macOS, Windows, Android, and iOS in all **10 languages** (Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese, and Russian).
+#### 🎬 First-Frame Video Rendering Reliability on macOS -> Windows 11 (2K/4K & 26H2)
+- **Windows Hardware H.264/HEVC MFT First-Frame Sequence Header & Single-AU Output (`openuu_win_media.cpp`)**:
+  - Extracted `MF_MT_MPEG_SEQUENCE_HEADER` (`VPS` / `SPS` / `PPS`) and refreshed `GetOutputStreamInfo` on `MF_E_TRANSFORM_STREAM_CHANGE` (required by GPU hardware MFTs such as NVIDIA NVENC on 2K/4K >2048px desktops and Windows 11 26H2).
+  - Preserved async MFT `METransformHaveOutput` counts, continued waiting for the initial IDR output right after `MF_E_TRANSFORM_STREAM_CHANGE`, and emitted strictly one encoded picture (Access Unit) per packet so `IDR + P-frame` samples are never concatenated into a single buffer.
+- **macOS Video Renderer AU Splitting, Attachment Alignment & Self-Healing Keyframe Watchdog (`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`)**:
+  - Synced `stream_quality` (`prefer_hevc`) immediately on initial host connection (on both macOS and Windows clients) instead of waiting for a manual quality menu click.
+  - Added H.264 (`first_mb_in_slice == 0`) / HEVC (`first_slice_segment_in_pic_flag == 1`) Access-Unit splitting so even concatenated multi-frame packets from older Windows hosts decode on the first frame, gated sample enqueue until `@MainActor` attaches `controlTimebase` with GOP cache replay, and added a `350ms / 850ms / 1650ms` `isReadyForDisplay` blank-window watchdog that automatically flushes and requests a fresh IDR keyframe.
 
-#### 📱 Web Mobile Soft-Keyboard Input & Desktop Device Badge (#35)
-- **Web Client Mobile IME & Input Bar (#35)**:
-  - Fixed mobile browser soft-keyboard text entry not appearing on remote hosts and added a dedicated mobile input bar with full IME composition/commit support.
-- **Online Device Count Badge (macOS & Windows)**:
-  - Updated the sidebar **Devices** badge to display `online / total` devices in real time (with tooltip breakdown of online, total, and currently connected hosts).
+#### 🌐 Complete 10-Language Localization & Web Mobile Soft-Keyboard Input (#35, #37)
+- **End-to-End Core Connection & Window Tag Translation (#37)**:
+  - Audited and localized all remaining `openuu-core` connection progress messages, NAT hole-punching / coordinator prompts, and window location tags (Minimized, Fullscreen, Virtual Display, External Display, Other Desktop) across macOS, Windows, Android, and iOS in all **10 languages** (Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese, and Russian).
+- **Web Client Mobile IME & Input Bar (#35) and Online Device Count Badge**:
+  - Fixed mobile browser soft-keyboard text entry not appearing on remote hosts, added a dedicated mobile input bar with full IME composition/commit support, and updated the desktop **Devices** sidebar badge to show live `online / total` counts.
 
 ### 简体中文
 
@@ -72,15 +52,19 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Android 被控端多窗口增强模式卡片新增 **「局域网被控允许熄屏」** 授权开关（默认关闭）。在物理局域网直连下开启后，可通过 `SurfaceControl` / `DisplayControl`（兼容 Android 10–16）仅关闭手机物理屏幕面板供电而不触发系统锁屏休眠，多窗口虚拟屏继续满帧运行。
   - macOS 与 Windows 远控窗口悬浮胶囊栏（及外置分离标题栏）新增手机熄屏/唤醒按钮；断连、切出局域网、手机按物理电源键、通知栏点击「恢复亮屏」或守护进程退出时均会自动立即恢复亮屏。
 
-#### 🌐 全平台 10 种语言核心状态与界面翻译补齐（#37）
-- **连接进度与窗口状态全链路本地化**：
-  - 全面排查并补齐 `openuu-core` 连接握手进度、NAT 穿透提示、寻址错误及窗口位置标签（已最小化、全屏、虚拟屏、外接屏、其他桌面）在 macOS、Windows、Android 与 iOS 全部 **10 种语言**（简中、繁中、英、日、韩、德、法、西、葡、俄）下的翻译映射，修复非中文系统下部分状态提示仍显示中文的问题。
+#### 🎬 修复 macOS 远控 Windows 11（2K/4K 高分屏及 26H2）首连窗口透明无画面问题
+- **Windows 硬件 H.264/HEVC MFT 首帧序列头提取与单帧独立输出（`openuu_win_media.cpp`）**：
+  - 在异步 GPU 硬件编码器（如 2K/4K 超 2048px 桌面及 Win11 26H2 下的 NVENC MFT）首次输出触发 `MF_E_TRANSFORM_STREAM_CHANGE` 时，同步提取 `MF_MT_MPEG_SEQUENCE_HEADER`（`VPS` / `SPS` / `PPS`）并刷新输出流缓冲区信息。
+  - 修复异步 MFT `METransformHaveOutput` 事件计数与 `STREAM_CHANGE` 后的首帧等待逻辑，严格保证单次编码输出仅封装单帧（单个 Access Unit），杜绝首帧 IDR 与后续 P 帧粘连进同一网络包导致 Apple VideoToolbox 静默丢帧。
+- **macOS 渲染层防粘包拆分、挂载时序对齐与未出画关键帧自愈（`VideoDisplayRenderer.swift`, `ProxyWindowController.swift`, `RemotePeerSession.swift`）**：
+  - 修复 macOS 与 Windows 控制端在默认「自动」画质下首连漏发 `stream_quality`（`prefer_hevc`）的问题，连接建立时立即生效，无需再手动点击顶栏画质菜单。
+  - 新增 H.264（`first_mb_in_slice == 0`）/ HEVC（`first_slice_segment_in_pic_flag == 1`）按帧（Access Unit）拆分逻辑（向后兼容旧版 Windows 被控端首帧直出），对齐主线程 `controlTimebase` 挂载后的首组 GOP 回放，并新增 `350ms / 850ms / 1650ms` `isReadyForDisplay` 空白窗口自愈看门狗，未出画或解码异常时自动 `flush` 并跨进程重请求 IDR 关键帧。
 
-#### 📱 Web 端手机软键盘输入修复与设备列表在线计数优化（#35）
-- **Web 客户端手机软键盘与专用输入栏（#35）**：
-  - 修复手机浏览器访问 Web 端时软键盘输入无法上屏的问题，新增移动端专用输入栏与输入法（IME）整句上屏支持。
-- **桌面端设备列表在线计数徽标（macOS & Windows）**：
-  - 侧边栏「设备列表」徽标升级为实时显示 `在线设备数 / 总设备数`，悬停提示同步展示在线数、设备总数及当前已连接会话数。
+#### 🌐 全平台 10 种语言翻译补齐与 Web 手机软键盘输入优化（#35, #37）
+- **连接进度与窗口状态全链路本地化（#37）**：
+  - 全面排查并补齐 `openuu-core` 连接握手进度、NAT 穿透提示、寻址错误及窗口位置标签（已最小化、全屏、虚拟屏、外接屏、其他桌面）在 macOS、Windows、Android 与 iOS 全部 **10 种语言**（简中、繁中、英、日、韩、德、法、西、葡、俄）下的翻译映射。
+- **Web 客户端手机软键盘专用输入栏（#35）与设备列表在线计数徽标**：
+  - 修复手机浏览器访问 Web 端时软键盘输入无法上屏的问题，新增移动端专用输入栏与输入法（IME）整句上屏支持；桌面端侧边栏「设备列表」徽标升级为实时显示 `在线设备数 / 总设备数`。
 
 ## [v0.10.3] - 2026-12-09
 
