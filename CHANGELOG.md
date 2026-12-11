@@ -8,11 +8,6 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
-#### 🔏 Official Windows Authenticode Code Signing (SignPath Foundation)
-- **Two-Stage SignPath Foundation Authenticode Signing & PE `VERSIONINFO` (`build-windows.yml`, `.signpath/*.xml`, `crates/openuu-core/build.rs`, `scripts/build-windows.ps1`)**:
-  - Integrated SignPath Foundation open-source code signing into the Windows release pipeline: `OpenUU.exe`, `OpenUU.dll`, `openuu_core.dll`, and `openuu_win_media.dll` are Authenticode-signed before packaging `.zip` and Inno Setup, followed by a second-stage Authenticode signature on `OpenUU-Windows-x64-Setup.exe`.
-  - Embedded standard Windows PE `VERSIONINFO` resources (`CompanyName`, `FileDescription`, `FileVersion`, `ProductVersion`) into both `openuu_core.dll` and `openuu_win_media.dll`.
-
 #### ⌨️ iPad & Android Tablet Physical Mouse, Trackpad & Hardware Keyboard Support
 - **External Mouse & Magic Keyboard Trackpad Direct Pointer Passthrough (`MobileRemoteCanvasView.swift`, `RemoteWorkspaceView.kt`)**:
   - Added full indirect pointer / external mouse & trackpad support on iPadOS and Android tablets: real-time hover tracking (automatically hiding the virtual trackpad cursor while the hardware pointer is active), primary/secondary/middle button clicks, double/triple-click detection, drag operations, and smooth scroll-wheel / two-finger trackpad scrolling.
@@ -47,11 +42,6 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Consolidated `/v1/latest-release-stats` multi-window D1 aggregation queries with a 5-minute Cloudflare Cache API layer (`?window=multi`) and lazy table initialization on `/v1/latest-release`.
 
 ### 简体中文
-
-#### 🔏 Windows 官方 Authenticode 代码签名（SignPath Foundation）
-- **接入 SignPath Foundation 两阶段代码签名与原生 DLL `VERSIONINFO`（`build-windows.yml`, `.signpath/*.xml`, `crates/openuu-core/build.rs`, `scripts/build-windows.ps1`）**：
-  - Windows 发布流水线正式接入 SignPath Foundation 开源代码签名：先对 `OpenUU.exe`、`OpenUU.dll`、`openuu_core.dll`、`openuu_win_media.dll` 进行 Authenticode 数字签名后再打包便携版 `.zip` 与安装程序，最后对 `OpenUU-Windows-x64-Setup.exe` 安装包整体进行二次签名。
-  - 为 `openuu_core.dll` 与 `openuu_win_media.dll` 嵌入标准 Windows PE `VERSIONINFO` 版本与厂商资源信息。
 
 #### ⌨️ iPad 与 Android 平板实体鼠标、触控板与外接蓝牙/妙控键盘支持
 - **外接鼠标与妙控键盘触控板原生指针直通（`MobileRemoteCanvasView.swift`, `RemoteWorkspaceView.kt`）**：
