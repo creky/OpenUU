@@ -1,7 +1,7 @@
 # Official iroh-relay public fallback configuration
-# - Plain HTTP/WebSocket on [::]:3340 (TLS terminated at Cloudflare Tunnel / Caddy)
-# - Per-client rate limit enabled (1.5 Mbps steady / 512 KB keyframe burst) so public fallback
-#   remains responsive for office/desktop control without letting heavy video streams saturate bandwidth.
+# - Plain HTTP/WebSocket on [::]:3340 (TLS terminated at Cloudflare Tunnel / Caddy / OpenResty)
+# - Per-client rate limit enabled (10 Mbps steady / 2 MiB keyframe burst) so public fallback
+#   delivers crisp 1080p/2K desktop control without letting runaway streams saturate bandwidth.
 
 enable_relay = true
 http_bind_addr = "[::]:3340"
@@ -13,5 +13,5 @@ accept_conn_limit = 20.0
 accept_conn_burst = 60
 
 [limits.client.rx]
-bytes_per_second = 196608
-max_burst_bytes = 524288
+bytes_per_second = 1310720
+max_burst_bytes = 2097152

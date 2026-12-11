@@ -431,10 +431,12 @@ enum StreamQualityPreset: String, CaseIterable, Identifiable, Sendable {
                 }
                 return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1600, maxFPS: 36, maxBitrateKbps: 2300, preferHEVC: true)
             case "wan_relay", "relay":
-                if rttMs >= 95 {
-                    return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 960, maxFPS: 24, maxBitrateKbps: 750, preferHEVC: true)
+                if rttMs >= 260 {
+                    return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1280, maxFPS: 18, maxBitrateKbps: 1300, preferHEVC: true)
+                } else if rttMs >= 160 {
+                    return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1600, maxFPS: 24, maxBitrateKbps: 2600, preferHEVC: true)
                 }
-                return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1280, maxFPS: 30, maxBitrateKbps: 1280, preferHEVC: true)
+                return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 4500, preferHEVC: true)
             default:
                 return ResolvedStreamQuality(qualityMode: 0, maxLongEdge: 1600, maxFPS: 36, maxBitrateKbps: 2400, preferHEVC: true)
             }

@@ -59,6 +59,8 @@ final class MultiWindowCaptureManager {
     private var engines: [UInt32: ScreenCaptureEngine] = [:]
     private var mobileActiveWindowID: UInt32? = nil
     private var isSharingFullDesktop = false
+    private var isStartingFullDesktop = false
+    private var lastFullDesktopStartedAt: CFAbsoluteTime = 0
     private var fullDesktopSize = CGSize(width: 1920, height: 1080)
     private var windowIconStates: [UInt32: WindowIconState] = [:]
     private var windowContentInsets: [UInt32: CGPoint] = [:]
@@ -72,6 +74,8 @@ final class MultiWindowCaptureManager {
     private var contentClickSeqByBundle: [String: UInt64] = [:]
     private var pollTask: Task<Void, Never>?
     private var interactionSyncTask: Task<Void, Never>?
+    private var wakeRecoveryTask: Task<Void, Never>?
+    private var screensCurrentlyAsleep = false
     private var lastTopology: [WindowTopologyItem] = []
 
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
@@ -79,6 +83,8 @@ final class MultiWindowCaptureManager {
     var onTopologyChanged: (([WindowTopologyItem]) -> Void)?
     var onStatus: ((String) -> Void)?
     var onWindowContentInset: ((UInt32, CGPoint) -> Void)?
+    var ensureDisplayAwakeForCapture: (() async -> Bool)?
+    var isDisplayEffectivelyAsleep: (() -> Bool)?
     let audioStreamer = HostAudioStreamer()
     var virtualDisplayManager: VirtualDisplayManager?
     var useVirtualDisplayMode: Bool = false
@@ -189,9 +195,48 @@ final class MultiWindowCaptureManager {
         audioStreamer.updatePreferences(enabled: enabled, muteHost: muteHost)
     }
 
+    func handleDisplayDidSleep() {
+        screensCurrentlyAsleep = true
+        wakeRecoveryTask?.cancel()
+        wakeRecoveryTask = nil
+    }
+
+    func handleDisplayDidWake() async {
+        screensCurrentlyAsleep = false
+        guard isSharingFullDesktop || !sharedBundleIDs.isEmpty else { return }
+        wakeRecoveryTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.ensureDisplayAwakeForCapture?()
+            guard !Task.isCancelled else { return }
+            if self.isSharingFullDesktop {
+                let recentlyStartedAwake = self.engines[Self.fullDesktopWindowID] != nil
+                    && (CFAbsoluteTimeGetCurrent() - self.lastFullDesktopStartedAt) < 1.5
+                if self.isStartingFullDesktop || recentlyStartedAwake {
+                    self.engines[Self.fullDesktopWindowID]?.requestKeyframe()
+                } else {
+                    OpenUULogger.shared.info("CAPTURE", "recovering full_desktop capture after display wake")
+                    await self.startFullDesktopSharing()
+                }
+            }
+            if !self.sharedBundleIDs.isEmpty {
+                OpenUULogger.shared.info("CAPTURE", "resyncing shared app windows after display wake")
+                self.lastCGWindowSignature.removeAll()
+                await self.syncAppWindows(forcePublish: true)
+                self.requestAllKeyframes()
+            }
+        }
+        wakeRecoveryTask = task
+        await task.value
+    }
+
     /// Start (or add) sharing an app by its bundle ID (requested by Client or selected on Host).
     func addSharedApp(bundleID: String) async {
         guard !bundleID.isEmpty else { return }
+        if await ensureDisplayAwakeForCapture?() == true {
+            screensCurrentlyAsleep = false
+        }
         if bundleID == Self.fullDesktopBundleID {
             await startFullDesktopSharing()
             return
@@ -296,45 +341,83 @@ final class MultiWindowCaptureManager {
     }
 
     private func startFullDesktopSharing() async {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            let mainID = CGMainDisplayID()
-            guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
-                onStatus?(L10n.t("log.host_no_main_display"))
-                return
-            }
-            if let existing = engines.removeValue(forKey: Self.fullDesktopWindowID) {
-                await existing.stopCapture()
-            }
-            let engine = ScreenCaptureEngine()
-            engine.dynamicResolutionEnabled = dynamicResolutionEnabled
-            engine.networkTier = networkTier
-            engine.linkRTTMs = linkRTTMs
-            engine.clientQuality = clientQuality
-            engine.onEncodedFrame = { [weak self] codec, flags, winID, pts, w, h, data in
-                self?.onEncodedFrame?(codec, flags, winID, pts, w, h, data)
-            }
-            fullDesktopSize = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
-            isSharingFullDesktop = true
-            engines[Self.fullDesktopWindowID] = engine
-            if mobileActiveWindowID != nil {
-                mobileActiveWindowID = Self.fullDesktopWindowID
-                applyMobileWindowPauseState()
-            }
-            publishTopology(from: lastAppWindows, force: true)
-            try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS)
-            OpenUULogger.shared.info("CAPTURE", "started full_desktop display=\(display.displayID) res=\(display.width)x\(display.height) fps=\(targetFPS)")
-            onStatus?(L10n.f("log.host_desktop_started", display.width, display.height))
-        } catch {
-            isSharingFullDesktop = false
-            engines.removeValue(forKey: Self.fullDesktopWindowID)
-            OpenUULogger.shared.error("CAPTURE", "startFullDesktopSharing failed error=\(error.localizedDescription)")
-            onStatus?(L10n.f("log.host_desktop_failed", error.localizedDescription))
+        guard !isStartingFullDesktop else { return }
+        isStartingFullDesktop = true
+        defer { isStartingFullDesktop = false }
+        if await ensureDisplayAwakeForCapture?() == true {
+            screensCurrentlyAsleep = false
         }
+        var lastError: String?
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .milliseconds(350))
+                if await ensureDisplayAwakeForCapture?() == true {
+                    screensCurrentlyAsleep = false
+                }
+            }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let mainID = CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                    lastError = L10n.t("log.host_no_main_display")
+                    OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing: no SCDisplay ready on attempt=\(attempt + 1)")
+                    continue
+                }
+                if let existing = engines.removeValue(forKey: Self.fullDesktopWindowID) {
+                    await existing.stopCapture()
+                }
+                let engine = ScreenCaptureEngine()
+                engine.dynamicResolutionEnabled = dynamicResolutionEnabled
+                engine.networkTier = networkTier
+                engine.linkRTTMs = linkRTTMs
+                engine.clientQuality = clientQuality
+                engine.onEncodedFrame = { [weak self] codec, flags, winID, pts, w, h, data in
+                    self?.onEncodedFrame?(codec, flags, winID, pts, w, h, data)
+                }
+                engine.onStreamStopped = { [weak self, weak engine] winID, errDesc in
+                    Task { @MainActor [weak self, weak engine] in
+                        guard let self, let engine, self.engines[winID] === engine else { return }
+                        self.engines.removeValue(forKey: winID)
+                        guard self.isSharingFullDesktop else { return }
+                        let asleep = self.screensCurrentlyAsleep || (self.isDisplayEffectivelyAsleep?() ?? false)
+                        OpenUULogger.shared.warn("CAPTURE", "full_desktop stream stopped (\(errDesc)) asleep=\(asleep)")
+                        guard !asleep else { return }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard self.isSharingFullDesktop, self.engines[Self.fullDesktopWindowID] == nil else { return }
+                        await self.startFullDesktopSharing()
+                    }
+                }
+                fullDesktopSize = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
+                isSharingFullDesktop = true
+                engines[Self.fullDesktopWindowID] = engine
+                if mobileActiveWindowID != nil {
+                    mobileActiveWindowID = Self.fullDesktopWindowID
+                    applyMobileWindowPauseState()
+                }
+                publishTopology(from: lastAppWindows, force: true)
+                try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS)
+                lastFullDesktopStartedAt = CFAbsoluteTimeGetCurrent()
+                OpenUULogger.shared.info("CAPTURE", "started full_desktop display=\(display.displayID) res=\(display.width)x\(display.height) fps=\(targetFPS) attempt=\(attempt + 1)")
+                onStatus?(L10n.f("log.host_desktop_started", display.width, display.height))
+                return
+            } catch {
+                lastError = error.localizedDescription
+                engines.removeValue(forKey: Self.fullDesktopWindowID)
+                OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing attempt=\(attempt + 1) failed error=\(error.localizedDescription)")
+            }
+        }
+        isSharingFullDesktop = false
+        engines.removeValue(forKey: Self.fullDesktopWindowID)
+        let errMsg = lastError ?? "unknown"
+        OpenUULogger.shared.error("CAPTURE", "startFullDesktopSharing failed after retries error=\(errMsg)")
+        onStatus?(L10n.f("log.host_desktop_failed", errMsg))
     }
 
     /// Start sharing a specific window (and its owning app's child windows).
     func startSharing(primaryWindow: SCWindow) async throws {
+        if await ensureDisplayAwakeForCapture?() == true {
+            screensCurrentlyAsleep = false
+        }
         isRelocationPaused = false
         if let bid = primaryWindow.owningApplication?.bundleIdentifier, !bid.isEmpty {
             sharedBundleIDs.insert(bid)
@@ -621,6 +704,9 @@ final class MultiWindowCaptureManager {
         pollTask = nil
         interactionSyncTask?.cancel()
         interactionSyncTask = nil
+        wakeRecoveryTask?.cancel()
+        wakeRecoveryTask = nil
+        screensCurrentlyAsleep = false
         audioStreamer.stop()
         for engine in engines.values {
             await engine.stopCapture()
@@ -639,6 +725,8 @@ final class MultiWindowCaptureManager {
         knownStandardAXWindowIDs.removeAll()
         knownOffSpaceCGWindowIDs.removeAll()
         isSharingFullDesktop = false
+        isStartingFullDesktop = false
+        lastFullDesktopStartedAt = 0
         windowIconStates.removeAll()
         lastTopology = []
     }
@@ -672,6 +760,18 @@ final class MultiWindowCaptureManager {
                 self.onWindowContentInset?(winID, inset)
                 if !self.lastAppWindows.isEmpty {
                     self.publishTopology(from: self.lastAppWindows, force: true)
+                }
+            }
+        }
+        engine.onStreamStopped = { [weak self, weak engine] winID, _ in
+            Task { @MainActor [weak self, weak engine] in
+                guard let self, let engine, self.engines[winID] === engine else { return }
+                self.engines.removeValue(forKey: winID)
+                self.lastCGWindowSignature.removeAll()
+                let asleep = self.screensCurrentlyAsleep || (self.isDisplayEffectivelyAsleep?() ?? false)
+                if !asleep && !self.sharedBundleIDs.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    await self.syncAppWindows(forcePublish: true)
                 }
             }
         }
@@ -1112,6 +1212,9 @@ final class MultiWindowCaptureManager {
             knownStandardAXWindowIDs.removeAll()
             knownOffSpaceCGWindowIDs.removeAll()
             publishTopology(from: [], force: false)
+            return
+        }
+        if !forcePublish && (screensCurrentlyAsleep || (isDisplayEffectivelyAsleep?() ?? false)) {
             return
         }
         audioStreamer.updateScope(isFullDesktop: isSharingFullDesktop, sharedBundleIDs: sharedBundleIDs)

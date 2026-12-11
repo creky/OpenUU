@@ -342,7 +342,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         {
             StreamNetworkTier.Lan => Math.Clamp(baseFps, 20, 60),
             StreamNetworkTier.WanDirect => Math.Clamp(baseFps, 20, (rttMs >= 95 || congLevel >= 1) ? 30 : 45),
-            StreamNetworkTier.WanRelay => Math.Min((rttMs >= 250 || congLevel >= 2) ? 18 : ((rttMs >= 160 || congLevel >= 1) ? 20 : 24), Math.Max(15, baseFps)),
+            StreamNetworkTier.WanRelay => Math.Min((rttMs >= 250 || congLevel >= 2) ? 18 : ((rttMs >= 160 || congLevel >= 1) ? 22 : (rttMs >= 110 ? 26 : 30)), Math.Max(15, baseFps)),
             _ => 45
         };
         cap = q.Mode switch
@@ -366,7 +366,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         {
             StreamNetworkTier.Lan => Math.Max(4_000_000, (int)(Math.Min(16_000_000L, Math.Max(6_000_000L, (long)(pixels * 4.2))) * fpsFactor)),
             StreamNetworkTier.WanDirect => Math.Max(1_800_000, (int)(Math.Min(6_500_000L, Math.Max(2_400_000L, (long)(pixels * 2.1))) * fpsFactor)),
-            StreamNetworkTier.WanRelay => (int)Math.Clamp((long)(pixels * 2.1), 1_200_000L, 4_900_000L),
+            StreamNetworkTier.WanRelay => (int)Math.Clamp((long)(pixels * 2.1), 1_500_000L, 9_500_000L),
             _ => 6_000_000
         };
         bps = q.Mode switch
@@ -376,7 +376,7 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
                 {
                     StreamNetworkTier.Lan => 16_000_000,
                     StreamNetworkTier.WanDirect => 10_000_000,
-                    _ => 4_900_000
+                    _ => 9_500_000
                 },
                 Math.Max(bps, (int)(pixels * (tier == StreamNetworkTier.Lan ? 4.2 : 2.3) * fpsFactor))
             ),
@@ -384,9 +384,9 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
             3 => Math.Min(bps, Math.Min(1_750_000, Math.Max(750_000, (int)(pixels * 1.25 * fpsFactor)))),
             4 => Math.Min(bps, Math.Min(920_000, Math.Max(450_000, (int)(pixels * 0.90 * fpsFactor)))),
             _ => tier == StreamNetworkTier.WanRelay
-                ? (rttMs >= 260 ? Math.Min(bps, 900_000)
-                    : (rttMs >= 180 ? Math.Min(bps, 1_800_000)
-                        : (rttMs >= 120 ? Math.Min(bps, 3_000_000) : Math.Min(bps, 4_900_000))))
+                ? (rttMs >= 260 ? Math.Min(bps, 1_200_000)
+                    : (rttMs >= 180 ? Math.Min(bps, 2_500_000)
+                        : (rttMs >= 120 ? Math.Min(bps, 5_000_000) : Math.Min(bps, 9_500_000))))
                 : (rttMs >= 160 ? Math.Min(bps, 1_800_000) : bps)
         };
         if (congLevel == 1) bps = (int)(bps * 0.78);

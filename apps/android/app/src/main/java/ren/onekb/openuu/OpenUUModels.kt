@@ -311,9 +311,9 @@ enum class StreamQualityPreset(
                 else -> ResolvedStreamQuality(0, 1920, 40, 4000, true)
             }
             "wan_relay", "relay" -> when {
-                rttMs >= 260 -> ResolvedStreamQuality(0, 1280, 18, 1100, true)
-                rttMs >= 160 -> ResolvedStreamQuality(0, 1600, 20, 1650, true)
-                else -> ResolvedStreamQuality(0, 1920, 24, 2400, true)
+                rttMs >= 260 -> ResolvedStreamQuality(0, 1280, 18, 1300, true)
+                rttMs >= 160 -> ResolvedStreamQuality(0, 1600, 24, 2600, true)
+                else -> ResolvedStreamQuality(0, 1920, 30, 4500, true)
             }
             else -> ResolvedStreamQuality(0, 1600, 36, 2400, true)
         }

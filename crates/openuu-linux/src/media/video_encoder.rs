@@ -139,9 +139,11 @@ pub fn compute_stream_params(
             let relay_cap = if rtt_ms >= 250 || cong_level >= 2 {
                 18
             } else if rtt_ms >= 160 || cong_level >= 1 {
-                20
+                22
+            } else if rtt_ms >= 110 {
+                26
             } else {
-                24
+                30
             };
             base_fps.max(15).min(relay_cap)
         }
@@ -167,8 +169,40 @@ pub fn compute_stream_params(
         StreamNetworkTier::WanDirect => (((pixels as f64 * 2.1).clamp(2_400_000.0, 6_500_000.0)
             * fps_factor)
             / 1000.0) as u32,
-        StreamNetworkTier::WanRelay => ((pixels as f64 * 2.1).clamp(1_200_000.0, 4_900_000.0)
+        StreamNetworkTier::WanRelay => ((pixels as f64 * 2.1).clamp(1_500_000.0, 9_500_000.0)
             / 1000.0) as u32,
+    };
+    kbps = match q.mode {
+        1 => {
+            let hi_cap_kbps: u32 = match tier {
+                StreamNetworkTier::Lan => 16_000,
+                StreamNetworkTier::WanDirect => 10_000,
+                StreamNetworkTier::WanRelay => 9_500,
+            };
+            let bpp = if tier == StreamNetworkTier::Lan { 4.2 } else { 2.3 };
+            let hi_target = ((pixels as f64 * bpp * fps_factor) / 1000.0) as u32;
+            kbps.max(hi_target).min(hi_cap_kbps)
+        }
+        2 => kbps.min((((pixels as f64 * 1.85 * fps_factor) / 1000.0) as u32).clamp(1_200, 3_600)),
+        3 => kbps.min((((pixels as f64 * 1.25 * fps_factor) / 1000.0) as u32).clamp(750, 1_750)),
+        4 => kbps.min((((pixels as f64 * 0.90 * fps_factor) / 1000.0) as u32).clamp(450, 920)),
+        _ => {
+            if tier == StreamNetworkTier::WanRelay {
+                if rtt_ms >= 260 {
+                    kbps.min(1_200)
+                } else if rtt_ms >= 180 {
+                    kbps.min(2_500)
+                } else if rtt_ms >= 120 {
+                    kbps.min(5_000)
+                } else {
+                    kbps.min(9_500)
+                }
+            } else if rtt_ms >= 160 {
+                kbps.min(1_800)
+            } else {
+                kbps
+            }
+        }
     };
     if cong_level >= 2 {
         kbps = (kbps * 55 / 100).max(700);

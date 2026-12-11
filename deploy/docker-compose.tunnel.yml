@@ -1,6 +1,6 @@
 # Zero-IP-Exposure Public Fallback Relay Stack (Cloudflare Tunnel + Rate-Limited iroh-relay)
 # - Exposes ZERO inbound ports on the host firewall
-# - Enforces per-client 1.5 Mbps rate limit via iroh-relay.toml
+# - Enforces per-client 10 Mbps rate limit via iroh-relay.toml
 #
 # Usage:
 #   CF_TUNNEL_TOKEN=<your_token> docker compose -f docker-compose.tunnel.yml up -d

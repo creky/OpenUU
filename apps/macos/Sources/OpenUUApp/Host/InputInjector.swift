@@ -41,6 +41,7 @@ final class InputInjector: @unchecked Sendable {
     var onBeforeCloseWindow: ((CGWindowID) -> Void)?
     var onWindowLeftClickReleased: ((_ windowID: UInt32, _ relX: CGFloat, _ relY: CGFloat, _ winSize: CGSize) -> Void)?
     var onDragOutFilesDetected: (([URL]) -> Void)?
+    var onUserInputActivity: (() -> Void)?
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         if prompt {
@@ -232,6 +233,9 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func processControlEvent(_ msg: ControlEventMessage) {
+        if msg.type == "mouse" || msg.type == "scroll" || msg.type == "key" || msg.type == "text_commit" {
+            onUserInputActivity?()
+        }
         let trusted = AXIsProcessTrusted()
         if !trusted {
             onDebugLog?(L10n.t("log.input_no_ax"))

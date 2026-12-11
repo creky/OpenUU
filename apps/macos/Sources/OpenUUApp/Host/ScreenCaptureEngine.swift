@@ -65,7 +65,7 @@ struct ClientStreamQualityConfig: Sendable, Equatable {
 }
 
 /// Captures a single macOS window via ScreenCaptureKit and hardware-encodes frames via VideoToolbox (H.264 / HEVC Annex-B).
-final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
+final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private struct SendableSampleBuffer: @unchecked Sendable {
         let value: CMSampleBuffer
     }
@@ -113,6 +113,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
 
     var onEncodedFrame: ((_ codec: UInt8, _ flags: UInt8, _ windowID: UInt32, _ ptsUS: UInt64, _ width: UInt16, _ height: UInt16, _ data: Data) -> Void)?
     var onContentInsetDetected: ((_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
+    var onStreamStopped: ((_ windowID: UInt32, _ errorDescription: String) -> Void)?
 
     /// Ensures small floating popovers/context menus meet hardware H.264/HEVC encoder & decoder minimum dimensions.
     private static func ensureMinimumEncodeDimensions(width: Int, height: Int, isPopover: Bool) -> (w: Int, h: Int) {
@@ -153,7 +154,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
                         targetMaxPx = 2560.0
                     }
                 case .wanRelay:
-                    // Crisp desktop/mobile text clarity under 5 Mbps relay cap (3 Mbps video budget):
+                    // Crisp desktop/mobile text clarity under 10 Mbps relay cap (9.5 Mbps video budget):
                     // 1080p (1920px) normally, 1600px on mild congestion/RTT, 1280px on heavy congestion.
                     if linkRTTMs >= 260 || congestionLevel >= 2 {
                         targetMaxPx = 1280.0
@@ -217,9 +218,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
             if linkRTTMs >= 250 || congestionLevel >= 2 {
                 cap = 18
             } else if linkRTTMs >= 160 || congestionLevel >= 1 {
-                cap = 20
+                cap = 22
+            } else if linkRTTMs >= 110 {
+                cap = 26
             } else {
-                cap = 24
+                cap = 30
             }
             tierCap = min(cap, max(15, baseFPS))
         }
@@ -325,10 +328,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
         self.currentFilter = filter
         self.currentConfig = config
 
-        let scStream = SCStream(filter: filter, configuration: config, delegate: nil)
+        let scStream = SCStream(filter: filter, configuration: config, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
-        try await scStream.startCapture()
-        self.stream = scStream
+        captureQueue.sync {
+            self.stream = scStream
+        }
+        do {
+            try await scStream.startCapture()
+        } catch {
+            captureQueue.sync {
+                if self.stream === scStream {
+                    self.stream = nil
+                }
+            }
+            throw error
+        }
 
         scheduleInitialScreenshotFallbacks(scStream: scStream, filter: filter, config: config)
     }
@@ -343,7 +357,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
         // SCStream may not push an initial damage frame until interacted with. Retry at 450ms in case
         // the window backing store was still initializing at 140ms.
         Task { [weak self] in
-            for delayMs in [140, 450] {
+            for delayMs in [140, 450, 900] {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard let self else { return }
                 let needsInitialFallback: Bool = self.captureQueue.sync {
@@ -434,10 +448,21 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
         self.currentFilter = filter
         self.currentConfig = config
 
-        let scStream = SCStream(filter: filter, configuration: config, delegate: nil)
+        let scStream = SCStream(filter: filter, configuration: config, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
-        try await scStream.startCapture()
-        self.stream = scStream
+        captureQueue.sync {
+            self.stream = scStream
+        }
+        do {
+            try await scStream.startCapture()
+        } catch {
+            captureQueue.sync {
+                if self.stream === scStream {
+                    self.stream = nil
+                }
+            }
+            throw error
+        }
 
         scheduleInitialScreenshotFallbacks(scStream: scStream, filter: filter, config: config)
     }
@@ -546,16 +571,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         // Gentle TCP slow-start ramp-up for relay sessions so the initial IDR + first frames
         // do not blow up a freshly woken 5G/TCP congestion window.
-        relayRampCapBps = 1_200_000
+        relayRampCapBps = 2_000_000
         let stage1 = DispatchWorkItem { [weak self] in
             guard let self, self.networkTier == .wanRelay else { return }
             if self.congestionLevel == 0 {
-                self.relayRampCapBps = 2_600_000
+                self.relayRampCapBps = 5_000_000
                 self.reconcileLiveStreamParameters()
             }
             let stage2 = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                self.relayRampCapBps = 4_900_000
+                self.relayRampCapBps = 9_500_000
                 self.relayRampWorkItem = nil
                 self.reconcileLiveStreamParameters()
             }
@@ -696,29 +721,29 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
             let base45 = min(6_500_000, max(2_400_000, Int(Double(pixels) * 2.1)))
             bps = max(1_800_000, Int(Double(base45) * fpsFactor))
         case .wanRelay:
-            let base30 = min(4_900_000, max(1_200_000, Int(Double(pixels) * 2.1)))
-            bps = max(1_200_000, min(4_900_000, base30))
+            let base30 = min(9_500_000, max(1_500_000, Int(Double(pixels) * 2.1)))
+            bps = max(1_500_000, min(9_500_000, base30))
         }
 
         switch clientQuality.mode {
         case .auto:
             if networkTier == .wanRelay && linkRTTMs >= 260 {
-                bps = min(bps, 900_000)
+                bps = min(bps, 1_200_000)
             } else if networkTier == .wanRelay && linkRTTMs >= 180 {
-                bps = min(bps, 1_800_000)
+                bps = min(bps, 2_500_000)
             } else if networkTier == .wanRelay && linkRTTMs >= 120 {
-                bps = min(bps, 3_000_000)
+                bps = min(bps, 5_000_000)
             } else if linkRTTMs >= 160 {
                 bps = min(bps, 1_800_000)
             } else if networkTier == .wanRelay {
-                bps = min(bps, 4_900_000)
+                bps = min(bps, 9_500_000)
             }
         case .high:
             let hiTarget = Int(Double(pixels) * (networkTier == .lan ? 4.2 : 2.3) * fpsFactor)
             let hiCap = switch networkTier {
             case .lan: 16_000_000
             case .wanDirect: 10_000_000
-            case .wanRelay: 4_900_000
+            case .wanRelay: 9_500_000
             }
             bps = min(hiCap, max(bps, hiTarget))
         case .balanced:
@@ -748,6 +773,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
             bps = min(bps, max(350_000, clientQuality.maxBitrateKbps * 1_000))
         }
         return max(networkTier == .wanRelay ? 280_000 : 350_000, bps)
+    }
+
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        captureQueue.async { [weak self] in
+            guard let self, self.stream === stream else { return }
+            self.stream = nil
+            let winID = self.targetWindowID
+            let desc = error.localizedDescription
+            OpenUULogger.shared.warn("CAPTURE", "SCStream stopped win=\(winID) error=\(desc)")
+            self.onStreamStopped?(winID, desc)
+        }
     }
 
     deinit {
@@ -844,9 +880,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
     func stopCapture() async {
         currentFilter = nil
         currentConfig = nil
-        if let stream {
-            try? await stream.stopCapture()
+        let activeStream: SCStream? = captureQueue.sync {
+            let cur = self.stream
             self.stream = nil
+            return cur
+        }
+        if let activeStream {
+            try? await activeStream.stopCapture()
         }
         captureQueue.sync {
             self.congestionDecayWorkItem?.cancel()

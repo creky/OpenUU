@@ -4,9 +4,32 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.9-exp.5] - 2026-12-11
+## [v0.11.0] - 2026-12-11
 
 ### English
+
+#### 🟣 Native HarmonyOS NEXT Universal Controller (PC / Tablet / Phone)
+- **Universal Native Client (`apps/ohos/`)**:
+  - Shipped a full native HarmonyOS NEXT controller (`arm64`, ArkTS + ArkUI + N-API C++ + Rust `openuu-core` + `OH_VideoDecoder` hardware H.264/HEVC decoding) running across **HarmonyOS PC (`2in1`)**, **Tablet (`tablet`)**, and **Phone (`phone`)** to control macOS, Windows, and Linux hosts.
+- **HarmonyOS PC Multi-Window Workbench (`RemoteWindowAbility.ets`, `RemoteWindowPage.ets`)**:
+  - Independent borderless remote app windows, frosted macOS-style HUD capsule bar, dynamic composited taskbar icons with unread badge dots, automatic secondary/child window synchronization, and direct remote-to-local file drag-out.
+- **HarmonyOS Tablet & Phone Adaptive Workbench (`Index.ets`, `RemoteSurfaceCanvas.ets`)**:
+  - Adaptive touch canvas, two-finger right-click and scroll gestures, direct soft-keyboard IME text passthrough, and a built-in `F1–F12` / navigation soft-key bar.
+- **3-Option Website Install & One-Click AI Self-Sign Prompt (`deploy/cloudflare-worker/public/`)**:
+  - Redesigned the 10-language landing page with Huawei AppGallery Open Beta one-tap enrollment, QR code scan, and unsigned `OpenUU-v0.11.0-HarmonyOS-unsigned-arm64.hap` (standard permissions only, zero restricted ACLs) paired with a copyable AI prompt for automated Huawei Developer debug-certificate self-signing.
+
+#### 💤 Fix macOS Display Sleep Breaking Remote Desktop Connection (#47)
+- **Two-Tier Host Power Assertions & Idle Screen-Off Support (`PowerAssertion.swift`, `OpenUUApp.swift`)**:
+  - While Host Mode is listening with no active remote session, OpenUU now holds `PreventUserIdleSystemSleep` (built-in `caffeinate -i`) so the Mac stays online without keeping its physical screen awake 24/7; `PreventUserIdleDisplaySleep` (`caffeinate -d`) is acquired strictly during active authenticated sessions when "Prevent display sleep" is enabled and released immediately on disconnect.
+- **Automatic Physical Display Wake & `ScreenCaptureKit` Stream Recovery (`MultiWindowCaptureManager.swift`, `ScreenCaptureEngine.swift`, `InputInjector.swift`)**:
+  - Automatically wakes a sleeping physical display via `IOPMAssertionDeclareUserActivity(..., kIOPMUserActiveLocal, ...)` (preserving the #36 visible-screen security boundary) and waits for framebuffer readiness whenever a client connects, requests Full Desktop or window capture, or sends remote mouse/keyboard input.
+  - Added `SCStreamDelegate` error monitoring, `NSWorkspace.screensDidSleepNotification` / `screensDidWakeNotification` handling, and automatic post-wake `SCStream` & IDR keyframe recovery.
+
+#### 🚀 10 Mbps Relay Bandwidth, QUIC Window & Cross-Platform 1080p/30fps Quality Upgrade
+- **Higher Relay Headroom & Tuned QUIC Flow Control (`wan.rs`, `iroh-relay.toml`, `docker-compose.tunnel.yml`)**:
+  - Raised public fallback relay per-client throughput from `1.5 Mbps` to **`10 Mbps` steady (`2 MiB` keyframe burst)** and tuned QUIC flow-control windows (`384 KB` send / `512 KB` stream / `1.5 MB` connection) to sustain 1080p/2K streams up to ~240ms RTT without TCP-over-TCP bufferbloat.
+- **Synchronized 1080p @ 30fps Adaptive Relay Budgets (`ScreenCaptureEngine.swift/.cs`, `video_encoder.rs`, `OpenUUBridge.swift`, `OpenUUModels.kt`)**:
+  - Upgraded macOS, Windows, and Linux host encoders plus iOS and Android adaptive stream presets over `wan_relay` up to **`1920px` (1080p) @ `30fps`** (host relay bitrate cap raised from `4.9 Mbps` to `9.5 Mbps`; mobile default relay target raised to `1920px / 30fps / 4.5 Mbps`).
 
 #### 🐧 Fix Linux GTK4 Keyboard Input Swallowed by IME & Add Live "Raw Keys" Mode (#49)
 - **Explicit `KeyInputRouter` + `GtkIMMulticontext` Priority Routing (`key_router.rs`, `proxy_window.rs`, `keycode.rs`, `live_e2e.rs`)**:
@@ -49,6 +72,29 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Extracted exact per-frame logical dimensions (`reportedWidth / 2`, `reportedHeight / 2`) directly from the 23-byte OpenUU `VideoFrame` header across main workbench, pop-out, and PiP windows so pointer coordinates map accurately even when dynamic stream quality scales a 125%/150% DPI Host frame.
 
 ### 简体中文
+
+#### 🟣 原生鸿蒙 HarmonyOS NEXT 三端通用控制端首发（PC / 平板 / 手机）
+- **三端通用原生客户端（`apps/ohos/`）**：
+  - 正式推出原生 HarmonyOS NEXT 控制端（`arm64`，基于 ArkTS + ArkUI + N-API C++ + Rust `openuu-core` + `OH_VideoDecoder` 硬件 H.264/HEVC 解码），一套应用全面适配**鸿蒙 PC（`2in1`）**、**鸿蒙平板（`tablet`）**与**鸿蒙手机（`phone`）**，支持远程操控 macOS、Windows 与 Linux 主机。
+- **鸿蒙 PC 独立多窗口工作台（`RemoteWindowAbility.ets`, `RemoteWindowPage.ets`）**：
+  - 支持独立无边框远端应用窗口、毛玻璃极简悬浮胶囊条、动态合成任务栏应用图标与未读红点角标、子窗口自动联动以及将远端文件直接拖出到本地桌面。
+- **鸿蒙平板与手机自适应触控工作台（`Index.ets`, `RemoteSurfaceCanvas.ets`）**：
+  - 支持自适应缩放触控画布、双指右键与滚轮滚动手势、软键盘输入法直传上屏以及内置 `F1–F12` / 方向导航虚拟功能键盘。
+- **官网 10 语言三种安装方案与 AI 一键自签提示词（`deploy/cloudflare-worker/public/`）**：
+  - 官网全新上线鸿蒙专区，提供华为应用市场公开测试一键加入、手机/平板扫码安装，以及未签名包 `OpenUU-v0.11.0-HarmonyOS-unsigned-arm64.hap`（仅申请普通系统权限、无受限 ACL）配合**一键复制 AI 自签名 Prompt** 供开发者免费调试证书快速自签。
+
+#### 💤 修复 macOS 笔记本自动熄屏后无法远控显示桌面的问题 (#47)
+- **双层按需电源断言与空闲自动熄屏（`PowerAssertion.swift`, `OpenUUApp.swift`）**：
+  - 开启被控端但无活跃连接时，仅持有 `PreventUserIdleSystemSleep`（等价于内置 `caffeinate -i`），保持主机在线可连的同时允许笔记本物理屏幕正常自动熄屏省电；仅在远控会话建立期间按「共享期间阻止被控端息屏」设置持有 `PreventUserIdleDisplaySleep`，断开连接即刻释放。
+- **连入自动点亮物理屏幕与 `ScreenCaptureKit` 唤醒自愈（`MultiWindowCaptureManager.swift`, `ScreenCaptureEngine.swift`, `InputInjector.swift`）**：
+  - 客户端连入、请求整屏桌面/应用窗口采集或注入键鼠输入时，若检测到主显示器处于休眠状态，自动调用 `IOPMAssertionDeclareUserActivity(..., kIOPMUserActiveLocal, ...)` 点亮物理屏幕并等待帧缓冲就绪（严格遵守 `#36` 远控可见安全边界）。
+  - 补齐 `SCStreamDelegate` 流中断监听与 `screensDidSleep` / `screensDidWake` 系统通知联动，屏幕睡眠期间保护已打开远控窗口不被误清理，唤醒后自动重建或刷新桌面/窗口流并重发 IDR 关键帧。
+
+#### 🚀 公网中继（10 Mbps Relay）带宽、QUIC 窗口与全平台 1080p/30fps 画质全面提速
+- **中继限速提升至 10 Mbps 与 QUIC 流控调优（`wan.rs`, `iroh-relay.toml`, `docker-compose.tunnel.yml`）**：
+  - 公共兜底中继单客户端速率上限由 `1.5 Mbps` 提升至 **`10 Mbps`（关键帧突发 `2 MiB`）**，同步将 QUIC 收发流控窗口扩容至 `384 KB` 发送 / `512 KB` 单流 / `1.5 MB` 连接，兼顾 1080p/2K 高清吞吐与低延迟防缓冲膨胀。
+- **全平台中继自适应档位同步升级至 1080p @ 30fps（`ScreenCaptureEngine.swift/.cs`, `video_encoder.rs`, `OpenUUBridge.swift`, `OpenUUModels.kt`）**：
+  - macOS、Windows、Linux 被控端编码器及 iOS、Android 移动端在中继模式下的默认自适应画质上限统一提升至 **`1920px`（1080p）@ `30fps`**（桌面被控端中继码率上限由 `4.9 Mbps` 提升至 `9.5 Mbps`，iOS/Android 默认自适应中继目标码率提升至 `4.5 Mbps`）。
 
 #### 🐧 修复 Linux GTK4 客户端物理键盘输入被 IME 拦截失效问题，并新增「直通键盘」实时切换 (#49)
 - **`KeyInputRouter` + `GtkIMMulticontext` 显式优先级路由与状态机（`key_router.rs`, `proxy_window.rs`, `keycode.rs`, `live_e2e.rs`）**：

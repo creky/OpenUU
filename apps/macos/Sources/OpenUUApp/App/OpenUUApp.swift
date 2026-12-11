@@ -137,7 +137,7 @@ final class AppState: ObservableObject {
     }
     @Published var preventDisplaySleep: Bool = UserDefaults.standard.object(forKey: PrefKey.preventSleep) as? Bool ?? true {
         didSet {
-            sleepPreventer.setEnabled(preventDisplaySleep)
+            updateHostPowerAssertions()
             UserDefaults.standard.set(preventDisplaySleep, forKey: PrefKey.preventSleep)
         }
     }
@@ -441,6 +441,7 @@ final class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.sleepPreventer.releaseAll()
                 self.hostBridge.stopHost()
                 self.captureManager.audioStreamer.stopSynchronously()
                 for s in self.sessions.values {
@@ -449,6 +450,33 @@ final class AppState: ObservableObject {
                 await self.mobileViewportCoordinator.restoreAll(destroyMobileVirtualDisplay: true)
                 self.virtualDisplayManager.destroyVirtualDisplay()
                 self.dockProxyManager.terminateAll()
+            }
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                OpenUULogger.shared.info("POWER", "screensDidSleep activeHostClient=\(self.hasActiveHostClient)")
+                self.captureManager.handleDisplayDidSleep()
+            }
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                OpenUULogger.shared.info("POWER", "screensDidWake activeHostClient=\(self.hasActiveHostClient)")
+                self.updateHostPowerAssertions()
+                if self.isHostRunning && self.hasActiveHostClient {
+                    await self.captureManager.handleDisplayDidWake()
+                }
             }
         }
 
@@ -476,6 +504,14 @@ final class AppState: ObservableObject {
         setupSharedManagers()
     }
 
+    private func updateHostPowerAssertions() {
+        sleepPreventer.updateState(
+            hostListening: isHostRunning,
+            activeClientConnected: isHostRunning && hasActiveHostClient,
+            preventDisplaySleepDuringSession: preventDisplaySleep
+        )
+    }
+
     private func syncHostAudioPreferences() {
         let effectiveEnabled = remoteAudioEnabled && clientRequestedAudioEnabled
         let effectiveMuteHost = clientRequestedMuteHost ?? muteHostAudioDuringRemote
@@ -493,6 +529,8 @@ final class AppState: ObservableObject {
                     if msg.hasPrefix("client connected:") {
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = false
+                        self.sleepPreventer.wakeDisplay(force: true)
+                        self.updateHostPowerAssertions()
                         self.reconcileEffectiveCaptureScheme(reason: "client_connected")
                         self.mobileViewportCoordinator.cancelDisconnectGrace()
                         self.clientRequestedAudioEnabled = true
@@ -504,12 +542,14 @@ final class AppState: ObservableObject {
                         self.notificationMonitor.start()
                         self.captureManager.requestAllKeyframes()
                         Task { @MainActor in
+                            _ = await self.sleepPreventer.ensureDisplayAwake()
                             await self.pushHostAppListToClient()
                         }
                     } else if msg.contains("disconnected") {
                         self.hasActiveHostClient = false
                         self.isHostSessionPhysicalLan = false
                         self.isVirtualDisplayFallbackForWan = false
+                        self.updateHostPowerAssertions()
                         self.reconcileEffectiveCaptureScheme(reason: "disconnected")
                         self.clientRequestedAudioEnabled = true
                         self.clientRequestedMuteHost = nil
@@ -543,6 +583,7 @@ final class AppState: ObservableObject {
                     MainActor.assumeIsolated {
                         self.hasActiveHostClient = true
                         self.isHostSessionPhysicalLan = physLan
+                        self.updateHostPowerAssertions()
                         self.captureManager.networkTier = tier
                         self.captureManager.linkRTTMs = rtt
                         self.lastHostLinkTier = tier
@@ -674,7 +715,12 @@ final class AppState: ObservableObject {
             case "request_keyframe":
                 let targetWinID = evt.window_id ?? 0
                 Task { @MainActor in
-                    self.captureManager.requestKeyframe(windowID: targetWinID)
+                    if SleepPreventer.isMainDisplayAsleep() {
+                        _ = await self.sleepPreventer.ensureDisplayAwake()
+                        await self.captureManager.handleDisplayDidWake()
+                    } else {
+                        self.captureManager.requestKeyframe(windowID: targetWinID)
+                    }
                 }
             case "audio_control":
                 let enabled = evt.audio_enabled ?? true
@@ -771,10 +817,20 @@ final class AppState: ObservableObject {
         captureManager.onWindowContentInset = { [weak self] winID, inset in
             self?.inputInjector.setContentInset(for: winID, inset: inset)
         }
+        let sp = sleepPreventer
+        captureManager.ensureDisplayAwakeForCapture = {
+            await sp.ensureDisplayAwake()
+        }
+        captureManager.isDisplayEffectivelyAsleep = {
+            sp.isDisplayEffectivelyAsleep()
+        }
 
         inputInjector.silentMode = silentClickMode
         inputInjector.hoverCursorSync = hoverCursorSync
-        sleepPreventer.setEnabled(preventDisplaySleep)
+        inputInjector.onUserInputActivity = {
+            sp.wakeDisplay(force: false)
+        }
+        updateHostPowerAssertions()
 
         // Multi-host clipboard broadcast (local -> Host client + ALL connected remote Macs!)
         clipboardSync.isEnabled = clipboardSyncEnabled
@@ -1464,6 +1520,7 @@ final class AppState: ObservableObject {
                 sheet.orderOut(nil)
             }
         }
+        sleepPreventer.releaseAll()
         hostBridge.stopHost()
         captureManager.audioStreamer.stopSynchronously()
         for s in sessions.values {
@@ -1516,6 +1573,7 @@ final class AppState: ObservableObject {
         hostPort = result.boundPort
         hostPIN = result.pin
         isHostRunning = true
+        updateHostPowerAssertions()
         syncHostDiagState()
         refreshIdentitySnapshot()
         reconcileEffectiveCaptureScheme(reason: "host_started")
@@ -1530,11 +1588,13 @@ final class AppState: ObservableObject {
         activeStreamCount = 0
         hostLinkBadge = ""
         captureManager.networkTier = .lan
+        sleepPreventer.releaseAll()
         hostBridge.stopHost()
         inputInjector.setMobileViewportTarget(onlyMobileWindow: false, targetWindowID: 0)
         inputInjector.setVirtualDisplayID(0)
         virtualDisplayManager.destroyVirtualDisplay()
         isHostRunning = false
+        updateHostPowerAssertions()
         rawCoordStatus = ""
         lastHostLinkTier = nil
         lastHostLinkRTT = 0

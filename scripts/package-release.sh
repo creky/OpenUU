@@ -58,6 +58,14 @@ ditto "$ROOT_DIR/build/OpenUUMobile-iOS.app" "$IPA_STAGE/Payload/OpenUUMobile.ap
 )
 rm -rf "$IPA_STAGE"
 
+if [ -f "$ROOT_DIR/build/OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap" ]; then
+  echo "==> Including OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap ..."
+  cp "$ROOT_DIR/build/OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap"
+elif [ -f "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" ]; then
+  echo "==> Including OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap ..."
+  cp "$ROOT_DIR/build/OpenUU-HarmonyOS-unsigned-arm64.hap" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-HarmonyOS-unsigned-arm64.hap"
+fi
+
 if [ -f "$ROOT_DIR/build/OpenUU-Windows-x64-Setup.exe" ]; then
   echo "==> Including OpenUU-v${RELEASE_VERSION}-Windows-x64-Setup.exe ..."
   cp "$ROOT_DIR/build/OpenUU-Windows-x64-Setup.exe" "$REL_DIR/OpenUU-v${RELEASE_VERSION}-Windows-x64-Setup.exe"
