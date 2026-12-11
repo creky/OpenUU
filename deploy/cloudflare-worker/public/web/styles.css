@@ -1581,11 +1581,21 @@ textarea {
 
 .ime-proxy {
   position: fixed;
-  left: -9999px;
-  top: 0;
+  left: 50%;
+  top: 50%;
   width: 1px;
   height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
   opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  resize: none;
+  overflow: hidden;
+  z-index: -1;
 }
 
 /* Mobile floating keyboard input bar (docked above virtual keyboard) */

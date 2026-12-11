@@ -77,6 +77,7 @@ public partial class ProxyWindow : Window
     private bool _didStartLocalDragOut;
     private System.Windows.Point _lastMouseLocalPt;
     private readonly List<DragOutItemDescriptor> _pendingDragOutItems = new();
+    private readonly Dictionary<int, (uint WindowId, uint CgKey, uint Modifiers)> _activeSentKeys = new();
     private System.Windows.Input.Cursor _remoteCursor = System.Windows.Input.Cursors.Arrow;
 
     private (Rect ParentBounds, double RelX, double RelY, System.Windows.Size FallbackSize)? _popoverPlacement;
@@ -173,8 +174,10 @@ public partial class ProxyWindow : Window
                 RepositionDetachedBar();
             }
         };
+        Deactivated += (_, _) => ReleaseAllTrackedKeys();
         Closing += (_, _) =>
         {
+            ReleaseAllTrackedKeys();
             if (_hwndSource != null)
             {
                 _hwndSource.RemoveHook(WndProc);
@@ -804,6 +807,15 @@ public partial class ProxyWindow : Window
             if (KeyCodeMapper.IsPasteShortcut(vk, mods))
                 OnBeforePasteShortcut?.Invoke();
 
+            if (!e.IsRepeat &&
+                _activeSentKeys.TryGetValue(vk, out var prev) &&
+                (prev.WindowId != _currentWindowId || prev.CgKey != cgKey || prev.Modifiers != mods))
+            {
+                _activeSentKeys.Remove(vk);
+                _bridge.SendKey(prev.WindowId, prev.CgKey, isDown: false, isRepeat: false, modifiers: prev.Modifiers);
+            }
+
+            _activeSentKeys[vk] = (_currentWindowId, cgKey, mods);
             _bridge.SendKey(_currentWindowId, cgKey, isDown: true, isRepeat: e.IsRepeat, modifiers: mods);
             e.Handled = true;
         }
@@ -811,13 +823,20 @@ public partial class ProxyWindow : Window
 
     private void OnSurfacePreviewKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (_currentWindowId == 0) return;
         Key actualKey = e.Key == Key.System ? e.SystemKey : e.Key;
         if (actualKey == Key.ImeProcessed) return;
 
         if (!KeyCodeMapper.TryMapWpfKeyToCgKeyCode(actualKey, out uint cgKey, out int vk))
             return;
 
+        if (_activeSentKeys.Remove(vk, out var tracked))
+        {
+            _bridge.SendKey(tracked.WindowId, tracked.CgKey, isDown: false, isRepeat: false, modifiers: tracked.Modifiers);
+            e.Handled = true;
+            return;
+        }
+
+        if (_currentWindowId == 0) return;
         uint mods = KeyCodeMapper.BuildClientModifiers(Keyboard.Modifiers, MapCtrlToMacCommand);
         bool hasShortcutMod = (mods & (KeyCodeMapper.ModCmd | KeyCodeMapper.ModCtrl | KeyCodeMapper.ModAlt)) != 0;
         if (hasShortcutMod || KeyCodeMapper.IsNonTextControlVk(vk))
@@ -825,6 +844,16 @@ public partial class ProxyWindow : Window
             _bridge.SendKey(_currentWindowId, cgKey, isDown: false, isRepeat: false, modifiers: mods);
             e.Handled = true;
         }
+    }
+
+    private void ReleaseAllTrackedKeys()
+    {
+        if (_activeSentKeys.Count == 0) return;
+        foreach (var entry in _activeSentKeys.Values.ToArray())
+        {
+            _bridge.SendKey(entry.WindowId, entry.CgKey, isDown: false, isRepeat: false, modifiers: entry.Modifiers);
+        }
+        _activeSentKeys.Clear();
     }
 
     private void OnSurfaceTextInput(object sender, TextCompositionEventArgs e)

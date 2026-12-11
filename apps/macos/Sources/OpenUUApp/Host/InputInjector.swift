@@ -17,6 +17,10 @@ final class InputInjector: @unchecked Sendable {
     private var lastScrollWindowID: CGWindowID = 0
     private var windowContentInsets: [CGWindowID: CGPoint] = [:]
     private let injectQueue = DispatchQueue(label: "ren.onekb.openuu.input", qos: .userInteractive)
+    private let privateEventSource = CGEventSource(stateID: .privateState)
+    private var activeInjectedModifiers: CGEventFlags = []
+    private var activeModifiersUsedHIDTap: Bool = false
+    private var activeModifiersPID: pid_t = 0
     private var savedHostCursorPosition: CGPoint?
     private var lastKnownHostCursorPosition: CGPoint?
     private var pendingCursorRestore: DispatchWorkItem?
@@ -205,11 +209,13 @@ final class InputInjector: @unchecked Sendable {
                 usleep(20_000)
             }
 
-            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 9 /* V */, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 9 /* V */, keyDown: false) {
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                if self.silentMode {
+            if let down = CGEvent(keyboardEventSource: self.privateEventSource, virtualKey: 9 /* V */, keyDown: true),
+               let up = CGEvent(keyboardEventSource: self.privateEventSource, virtualKey: 9 /* V */, keyDown: false) {
+                let useHID = !self.silentMode
+                self.transitionInjectedModifiers(to: .maskCommand, useHIDTap: useHID, pid: resolved.pid)
+                Self.applyModifierFlags(.maskCommand, to: down)
+                Self.applyModifierFlags(.maskCommand, to: up)
+                if !useHID {
                     down.postToPid(resolved.pid)
                     usleep(12_000)
                     up.postToPid(resolved.pid)
@@ -218,6 +224,7 @@ final class InputInjector: @unchecked Sendable {
                     usleep(12_000)
                     up.post(tap: .cghidEventTap)
                 }
+                self.releaseAllInjectedModifiers()
             }
             let names = fileURLs.map(\.lastPathComponent).joined(separator: ", ")
             self.onDebugLog?(L10n.f("log.input_pasted_files", names))
@@ -405,10 +412,14 @@ final class InputInjector: @unchecked Sendable {
                         return
                     }
                 }
-                if let ev = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: isDown) {
-                    ev.flags = flags
-                    ev.post(tap: .cghidEventTap)
-                }
+                postInjectedKeyEvent(
+                    keyCode: keyCode,
+                    isDown: isDown,
+                    isRepeat: isRepeat,
+                    flags: flags,
+                    useHIDTap: true,
+                    pid: resolved.pid
+                )
                 return
             }
 
@@ -416,42 +427,42 @@ final class InputInjector: @unchecked Sendable {
             if isDown && keyCode == 9 /* V */ && flags.contains(.maskCommand) {
                 usleep(15_000)
             }
-            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: isDown) {
-                ev.flags = flags
-                if isRepeat {
-                    ev.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+            let isSystemGlobalShortcut =
+                (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
+                (flags.contains(.maskControl) && (keyCode == 123 || keyCode == 124 || keyCode == 125 || keyCode == 126)) ||
+                (flags.contains(.maskCommand) && flags.contains(.maskShift) && (keyCode == 20 || keyCode == 21 || keyCode == 23))
+            let requiresHIDTap =
+                isSystemGlobalShortcut ||
+                (keyCode == 53 && (isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()))
+            let useHIDTap = !silentMode || requiresHIDTap
+            if !useHIDTap {
+                if isDown && !isRepeat {
+                    ensureWindowFocusedInsideApp(
+                        windowID: effectiveWinID,
+                        pid: resolved.pid,
+                        rawFrame: resolved.frame,
+                        windowLayer: resolved.layer
+                    )
                 }
-                let isSystemGlobalShortcut =
-                    (flags.contains(.maskCommand) && (keyCode == 49 /* Space */ || keyCode == 48 /* Tab */)) ||
-                    (flags.contains(.maskControl) && (keyCode == 123 || keyCode == 124 || keyCode == 125 || keyCode == 126)) ||
-                    (flags.contains(.maskCommand) && flags.contains(.maskShift) && (keyCode == 20 || keyCode == 21 || keyCode == 23))
-                let requiresHIDTap =
-                    isSystemGlobalShortcut ||
-                    (keyCode == 53 && (isRemoteMouseButtonDown || targetAppHasOpenFloatingPopover()))
-                if silentMode && !requiresHIDTap {
-                    if isDown && !isRepeat {
-                        ensureWindowFocusedInsideApp(
-                            windowID: effectiveWinID,
-                            pid: resolved.pid,
-                            rawFrame: resolved.frame,
-                            windowLayer: resolved.layer
-                        )
-                    }
-                    ev.postToPid(targetPID)
-                } else {
-                    if !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
-                        let changed = bringTargetWindowToFront(windowID: effectiveWinID, rawFrame: resolved.frame, windowLayer: resolved.layer, clickPoint: nil)
-                        if changed && isDown {
-                            usleep(35_000)
-                        }
-                    }
-                    ev.post(tap: .cghidEventTap)
+            } else if !isRemoteMouseButtonDown && !isSystemGlobalShortcut {
+                let changed = bringTargetWindowToFront(windowID: effectiveWinID, rawFrame: resolved.frame, windowLayer: resolved.layer, clickPoint: nil)
+                if changed && isDown {
+                    usleep(35_000)
                 }
             }
+            postInjectedKeyEvent(
+                keyCode: keyCode,
+                isDown: isDown,
+                isRepeat: isRepeat,
+                flags: flags,
+                useHIDTap: useHIDTap,
+                pid: targetPID
+            )
 
         case "text_commit":
             guard let text = msg.text, !text.isEmpty else { return }
             onDebugLog?(L10n.f("log.input_injected_text", text))
+            releaseAllInjectedModifiers()
             ensureWindowFocusedInsideApp(
                 windowID: effectiveWinID,
                 pid: resolved.pid,
@@ -532,14 +543,20 @@ final class InputInjector: @unchecked Sendable {
                     }
                 }
             }
-            if let ev = CGEvent(mouseEventSource: nil, mouseType: cgType, mouseCursorPosition: point, mouseButton: cgButton) {
+            if type == 1 && !flags.isEmpty {
+                transitionInjectedModifiers(to: flags, useHIDTap: true, pid: 0)
+            }
+            if let ev = CGEvent(mouseEventSource: privateEventSource, mouseType: cgType, mouseCursorPosition: point, mouseButton: cgButton) {
                 ev.setIntegerValueField(.mouseEventClickState, value: clickCount)
                 if type == 3 {
                     ev.setIntegerValueField(.mouseEventDeltaX, value: dx)
                     ev.setIntegerValueField(.mouseEventDeltaY, value: dy)
                 }
-                ev.flags = flags
+                Self.applyModifierFlags(flags, to: ev)
                 ev.post(tap: .cghidEventTap)
+            }
+            if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
+                releaseAllInjectedModifiers()
             }
             if type == 0 || type == 1 || type == 2 {
                 inspectAndEmitCursorShape()
@@ -565,25 +582,27 @@ final class InputInjector: @unchecked Sendable {
             if isDown && keyCode == 9 && flags.contains(.maskCommand) {
                 usleep(15_000)
             }
-            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: isDown) {
-                ev.flags = flags
-                if Self.isModifierKeyCode(keyCode) {
-                    ev.type = .flagsChanged
-                } else if isRepeat {
-                    ev.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
-                }
-                ev.post(tap: .cghidEventTap)
-            }
+            postInjectedKeyEvent(
+                keyCode: keyCode,
+                isDown: isDown,
+                isRepeat: isRepeat,
+                flags: flags,
+                useHIDTap: true,
+                pid: 0
+            )
 
         case "text_commit":
             guard let text = msg.text, !text.isEmpty else { return }
+            releaseAllInjectedModifiers()
             let utf16 = Array(text.utf16)
             var idx = 0
             while idx < utf16.count {
                 let end = min(idx + 16, utf16.count)
                 var slice = Array(utf16[idx..<end])
-                if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-                   let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+                if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: true),
+                   let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
+                    Self.applyModifierFlags([], to: down)
+                    Self.applyModifierFlags([], to: up)
                     down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                     up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                     down.post(tap: .cghidEventTap)
@@ -973,13 +992,15 @@ final class InputInjector: @unchecked Sendable {
         let focusedOK = activateAndFocusSpecificWindow(windowID: windowID, pid: pid, rawFrame: rawFrame, windowLayer: windowLayer)
 
         if focusedOK || !hasSibling {
-            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 13 /* W */, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 13 /* W */, keyDown: false) {
-                down.flags = .maskCommand
-                up.flags = .maskCommand
+            if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 13 /* W */, keyDown: true),
+               let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 13 /* W */, keyDown: false) {
+                transitionInjectedModifiers(to: .maskCommand, useHIDTap: true, pid: 0)
+                Self.applyModifierFlags(.maskCommand, to: down)
+                Self.applyModifierFlags(.maskCommand, to: up)
                 down.post(tap: .cghidEventTap)
                 usleep(12_000)
                 up.post(tap: .cghidEventTap)
+                releaseAllInjectedModifiers()
             }
             usleep(65_000)
             if !AXWindowLookup.isWindowOnScreen(windowID) {
@@ -1222,17 +1243,23 @@ final class InputInjector: @unchecked Sendable {
             }
         }
 
-        if let ev = CGEvent(mouseEventSource: nil, mouseType: cgType, mouseCursorPosition: clickPoint, mouseButton: cgButton) {
+        if type == 1 && !flags.isEmpty {
+            transitionInjectedModifiers(to: flags, useHIDTap: true, pid: 0)
+        }
+        if let ev = CGEvent(mouseEventSource: privateEventSource, mouseType: cgType, mouseCursorPosition: clickPoint, mouseButton: cgButton) {
             ev.setIntegerValueField(.mouseEventClickState, value: clickCount)
             if type == 3 {
                 ev.setIntegerValueField(.mouseEventDeltaX, value: dragDeltaX)
                 ev.setIntegerValueField(.mouseEventDeltaY, value: dragDeltaY)
             }
-            ev.flags = flags
+            Self.applyModifierFlags(flags, to: ev)
             ev.post(tap: .cghidEventTap)
             if type == 1 {
                 lastMouseDownPostedAt = CFAbsoluteTimeGetCurrent()
             }
+        }
+        if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
+            releaseAllInjectedModifiers()
         }
 
         // Detect when the remote app (e.g. WeChat) begins dragging file(s) or an image onto macOS's `.drag`
@@ -1315,6 +1342,149 @@ final class InputInjector: @unchecked Sendable {
         return "arrow"
     }
 
+    private static let standardModifierMask: CGEventFlags = [
+        .maskShift, .maskControl, .maskAlternate, .maskCommand, .maskAlphaShift
+    ]
+
+    private static let modifierKeySequence: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
+        (.maskCommand, 55),
+        (.maskControl, 59),
+        (.maskAlternate, 58),
+        (.maskShift, 56)
+    ]
+
+    /// Strips any inherited modifier bits while preserving CoreGraphics's intrinsic key flags
+    /// (such as `.maskNumericPad` and `.maskSecondaryFn` for arrow / navigation / function keys).
+    private static func applyModifierFlags(_ modifiers: CGEventFlags, to event: CGEvent) {
+        let cleanMods = modifiers.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
+        event.flags = event.flags.subtracting(standardModifierMask).union(cleanMods)
+    }
+
+    private static func modifierFlag(for keyCode: CGKeyCode) -> CGEventFlags {
+        switch keyCode {
+        case 54, 55: return .maskCommand
+        case 56, 60: return .maskShift
+        case 58, 61: return .maskAlternate
+        case 59, 62: return .maskControl
+        default: return []
+        }
+    }
+
+    private func emitModifierTransitions(
+        from current: CGEventFlags,
+        to desired: CGEventFlags,
+        useHIDTap: Bool,
+        pid: pid_t
+    ) {
+        var running = current
+        // Press newly added modifiers first
+        for item in Self.modifierKeySequence where !running.contains(item.flag) && desired.contains(item.flag) {
+            running.insert(item.flag)
+            if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: item.keyCode, keyDown: true) {
+                ev.type = .flagsChanged
+                Self.applyModifierFlags(running, to: ev)
+                if useHIDTap {
+                    ev.post(tap: .cghidEventTap)
+                } else if pid != 0 {
+                    ev.postToPid(pid)
+                }
+            }
+        }
+        // Release removed modifiers in reverse order
+        for item in Self.modifierKeySequence.reversed() where running.contains(item.flag) && !desired.contains(item.flag) {
+            running.remove(item.flag)
+            if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: item.keyCode, keyDown: false) {
+                ev.type = .flagsChanged
+                Self.applyModifierFlags(running, to: ev)
+                if useHIDTap {
+                    ev.post(tap: .cghidEventTap)
+                } else if pid != 0 {
+                    ev.postToPid(pid)
+                }
+            }
+        }
+    }
+
+    private func transitionInjectedModifiers(to rawDesired: CGEventFlags, useHIDTap: Bool, pid: pid_t) {
+        let desired = rawDesired.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
+        if !activeInjectedModifiers.isEmpty &&
+            (activeModifiersUsedHIDTap != useHIDTap || (!useHIDTap && activeModifiersPID != pid)) {
+            emitModifierTransitions(
+                from: activeInjectedModifiers,
+                to: [],
+                useHIDTap: activeModifiersUsedHIDTap,
+                pid: activeModifiersPID
+            )
+            activeInjectedModifiers = []
+            activeModifiersUsedHIDTap = false
+            activeModifiersPID = 0
+        }
+        if activeInjectedModifiers == desired {
+            return
+        }
+        emitModifierTransitions(from: activeInjectedModifiers, to: desired, useHIDTap: useHIDTap, pid: pid)
+        activeInjectedModifiers = desired
+        activeModifiersUsedHIDTap = desired.isEmpty ? false : useHIDTap
+        activeModifiersPID = (desired.isEmpty || useHIDTap) ? 0 : pid
+    }
+
+    private func releaseAllInjectedModifiers() {
+        guard !activeInjectedModifiers.isEmpty else { return }
+        emitModifierTransitions(
+            from: activeInjectedModifiers,
+            to: [],
+            useHIDTap: activeModifiersUsedHIDTap,
+            pid: activeModifiersPID
+        )
+        activeInjectedModifiers = []
+        activeModifiersUsedHIDTap = false
+        activeModifiersPID = 0
+    }
+
+    private func postInjectedKeyEvent(
+        keyCode: CGKeyCode,
+        isDown: Bool,
+        isRepeat: Bool,
+        flags: CGEventFlags,
+        useHIDTap: Bool,
+        pid: pid_t
+    ) {
+        let cleanFlags = flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
+        if Self.isModifierKeyCode(keyCode) {
+            let ownFlag = Self.modifierFlag(for: keyCode)
+            let nextFlags = isDown
+                ? activeInjectedModifiers.union(cleanFlags).union(ownFlag)
+                : cleanFlags.subtracting(ownFlag)
+            transitionInjectedModifiers(to: nextFlags, useHIDTap: useHIDTap, pid: pid)
+            return
+        }
+
+        if isDown {
+            transitionInjectedModifiers(to: cleanFlags, useHIDTap: useHIDTap, pid: pid)
+        }
+
+        if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: keyCode, keyDown: isDown) {
+            Self.applyModifierFlags(cleanFlags, to: ev)
+            if isRepeat {
+                ev.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+            }
+            if useHIDTap {
+                ev.post(tap: .cghidEventTap)
+            } else if pid != 0 {
+                ev.postToPid(pid)
+            }
+        }
+
+        if !isDown {
+            // Keep Command held across `⌘Tab` keyUp on HID tap so macOS App Switcher stays open until
+            // `FullDesktopSystemShortcutTap` sends explicit Left Command (`keyCode == 55`) release.
+            let keepCmdForAppSwitcher = useHIDTap && keyCode == 48 /* Tab */ && cleanFlags.contains(.maskCommand)
+            if !keepCmdForAppSwitcher && !activeInjectedModifiers.isEmpty {
+                releaseAllInjectedModifiers()
+            }
+        }
+    }
+
     private func injectUnicodeText(_ text: String, windowLayer: Int = 0) {
         let utf16 = Array(text.utf16)
         let chunkSize = 16
@@ -1322,8 +1492,10 @@ final class InputInjector: @unchecked Sendable {
         while idx < utf16.count {
             let end = min(idx + chunkSize, utf16.count)
             var slice = Array(utf16[idx..<end])
-            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+            if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: true),
+               let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
+                Self.applyModifierFlags([], to: down)
+                Self.applyModifierFlags([], to: up)
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 if silentMode {

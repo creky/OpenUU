@@ -18,7 +18,7 @@ final class FullDesktopSystemShortcutTap {
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var interceptedKeyCodes: Set<UInt16> = []
+    private var interceptedKeys: [UInt16: (windowID: UInt32, modifiers: UInt32)] = [:]
     private var activeCmdTabSession = false
 
     var isRunning: Bool { eventTap != nil }
@@ -120,13 +120,22 @@ final class FullDesktopSystemShortcutTap {
     }
 
     private func releaseTransientState() {
+        for (rawKeyCode, entry) in interceptedKeys {
+            bridge.sendKey(
+                windowID: entry.windowID,
+                keyCode: UInt32(rawKeyCode),
+                isDown: false,
+                isRepeat: false,
+                modifiers: entry.modifiers
+            )
+        }
+        interceptedKeys.removeAll()
         let winID = windowIDProvider()
         if activeCmdTabSession && winID == MultiWindowCaptureManager.fullDesktopWindowID {
             // Release Command modifier on remote Host so macOS App Switcher dismisses cleanly.
             bridge.sendKey(windowID: winID, keyCode: 55 /* Left Command */, isDown: false, isRepeat: false, modifiers: 0)
         }
         activeCmdTabSession = false
-        interceptedKeyCodes.removeAll()
     }
 
     /// Returns `true` if the event was forwarded to the remote host and should be swallowed locally.
@@ -175,15 +184,15 @@ final class FullDesktopSystemShortcutTap {
         }
 
         if type == .keyUp {
-            guard interceptedKeyCodes.remove(rawKeyCode) != nil else {
+            guard let entry = interceptedKeys.removeValue(forKey: rawKeyCode) else {
                 return false
             }
             bridge.sendKey(
-                windowID: remoteWinID,
+                windowID: entry.windowID,
                 keyCode: UInt32(rawKeyCode),
                 isDown: false,
                 isRepeat: false,
-                modifiers: modMask
+                modifiers: entry.modifiers
             )
             return true
         }
@@ -196,7 +205,7 @@ final class FullDesktopSystemShortcutTap {
             return false
         }
 
-        interceptedKeyCodes.insert(rawKeyCode)
+        interceptedKeys[rawKeyCode] = (windowID: remoteWinID, modifiers: modMask)
         if rawKeyCode == 48 /* Tab */ && flags.contains(.maskCommand) {
             activeCmdTabSession = true
         }

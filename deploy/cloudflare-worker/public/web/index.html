@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#0e0e10" />
   <meta name="color-scheme" content="dark" />
   <meta name="description" content="OpenUU Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
-  <link rel="manifest" href="./manifest.webmanifest?v=0.10.7" />
+  <link rel="manifest" href="./manifest.webmanifest?v=0.10.9-exp.1" />
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.10.7" />
+  <link rel="stylesheet" href="./styles.css?v=0.10.9-exp.1" />
 </head>
 <body>
   <!-- ======================================================================
@@ -23,7 +23,7 @@
         <span>OpenUU Web</span>
       </a>
       <span class="ver-badge-group">
-        <span class="ver-num">v0.10.7</span>
+        <span class="ver-num">v0.10.9-exp.1</span>
         <span class="beta-tag">BETA</span>
       </span>
     </div>
@@ -280,10 +280,11 @@
         </div>
 
         <div id="canvas-host" class="canvas-host" hidden>
-          <canvas id="stage-canvas" class="remote-canvas" tabindex="0"></canvas>
+          <canvas id="stage-canvas" class="remote-canvas" tabindex="-1"></canvas>
           <div id="stage-sublayer" class="subwindow-layer"></div>
         </div>
 
+        <textarea id="stage-ime" class="ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true"></textarea>
         <div id="stage-drop-overlay" class="drop-overlay" hidden data-i18n="dropFilesHere">松手将文件直接传到远端窗口</div>
       </div>
 
@@ -340,9 +341,8 @@
     </form>
   </div>
 
-  <textarea id="stage-ime" class="ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.10.7"></script>
+  <script type="module" src="./app.js?v=0.10.9-exp.1"></script>
 </body>
 </html>

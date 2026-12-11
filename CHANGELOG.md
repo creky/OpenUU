@@ -4,6 +4,40 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.10.9-exp.1] - 2026-12-10
+
+### English
+
+#### ⌨️ Fix Stuck `Command` / `Ctrl` Modifier After Shortcuts (`⌘A`, `⌘C`, `⌘V`) & Typing Into Selected Text
+- **macOS Host Modifier State Machine & Isolated `CGEventSource(.privateState)` (`InputInjector.swift`)**:
+  - Switched synthetic mouse, keyboard, and Unicode IME `CGEvent` construction to a dedicated `CGEventSource(stateID: .privateState)` so injected events never inherit stale `.hidSystemState` modifier flags while preserving intrinsic navigation/arrow flags (`.maskNumericPad`, `.maskSecondaryFn`).
+  - Added explicit `.flagsChanged` press/release transitions (`transitionInjectedModifiers` / `releaseAllInjectedModifiers`) around modified key presses and modified mouse clicks (`⌘+Click`, `⇧+Click`), releasing `Command` / `Control` / `Option` / `Shift` back to `flags = []` immediately on `keyUp` (preserving `⌘` only across `⌘Tab` App Switcher chords until `⌘` is released).
+  - Forced `releaseAllInjectedModifiers()` and explicit empty modifier flags (`down.flags = []`, `up.flags = []`) before every `text_commit` Unicode injection — fixing the bug where typing text or digits (`1`/`2`/`3`) right after `⌘A` (Select All) failed to replace the selected text or accidentally switched browser tabs (`⌘1`/`⌘2`/`⌘3`).
+- **Reliable Shortcut `keyUp` Tracking Across macOS, Windows, Linux, iPadOS & Android Clients (`ProxyWindowController.swift`, `FullDesktopSystemShortcutTap.swift`, `ProxyWindow.xaml.cs`, `proxy_window.rs`, `RemoteWorkspaceViews.swift`, `RemoteWorkspaceView.kt`)**:
+  - Fixed macOS `ProxyInteractiveView` dropping `⌘+Key` `keyUp` events (both when AppKit swallows `.keyUp` while `⌘` is held and when `⌘`/`⌃` is lifted a few milliseconds before the letter key) by installing a local `.keyUp` monitor, replaying exact `keyDown` modifier bitmasks on `keyUp`, flushing `⌘`-chord keys on `flagsChanged`, and releasing all held keys on window focus loss or close.
+  - Applied the same exact-modifier `keyDown` → `keyUp` tracking and focus-loss auto-release across Windows (`ProxyWindow`), Linux GTK4 (`proxy_window.rs`), iPadOS (`DirectRemoteIMETextField`, also disabling local `UITextField` `selectAll:`/`copy:`/`paste:` hijacking), and Android physical-keyboard (`DirectRemoteImeEditText`) clients.
+
+#### 🌐 Web Client Stateful Keyboard Controller & Self-Healing IME Input
+- **Unified `createRemoteKeyboardController` Across Main Workbench, Pop-Out & Document PiP (`deploy/cloudflare-worker/public/web/keymap.js`, `app.js`, `popup.html`, `styles.css`)**:
+  - Prevented standalone modifier keystrokes (`Ctrl` / `Alt` / `Meta` from `Alt+Tab`, `Win+Space`, `Ctrl+T`) from latching remote modifiers, replayed exact `is_down: true` modifier masks on `is_down: false`, auto-synthesized `keyUp` for macOS `⌘+Key` chords, and added full CJK IME proxy `<textarea>` support inside Document Picture-in-Picture windows.
+  - Added self-healing `isComposing` recovery across `blur`, fresh canvas focus, explicit non-composing `input`, and clean physical `keydown` events, plus viewport-clamped IME candidate-bar positioning and unit tests (`test/ime-input.test.mjs`).
+
+### 简体中文
+
+#### ⌨️ 修复 `⌘A` / `Ctrl+A` 全选等快捷键后修饰键未释放、无法覆盖输入或误切标签页的问题
+- **macOS 被控端修饰键状态机与独立 `CGEventSource(.privateState)` 隔离（`InputInjector.swift`）**：
+  - 将所有合成鼠标、键盘与 Unicode 文本 `CGEvent` 切换至独立 `CGEventSource(stateID: .privateState)`，杜绝继承系统 HID 残留修饰键状态，同时完整保留方向键/功能键所需的 `.maskNumericPad` 与 `.maskSecondaryFn` 硬件标记。
+  - 为带修饰键的按键与鼠标点击（如 `⌘+点击`、`⇧+点击`）补齐显式 `.flagsChanged` 按下/释放状态迁移（`transitionInjectedModifiers` / `releaseAllInjectedModifiers`），在快捷键 `keyUp` 时立即发送 `flags = []` 释放 `Command` / `Control` / `Option` / `Shift`（仅在全屏桌面 `⌘Tab` 应用切换期间保留 `⌘` 直至松开）。
+  - 在每次 `text_commit` 文本上屏前强制清空残留修饰位并将 `down.flags` / `up.flags` 显式置空，彻底修复在浏览器地址栏等输入框按 `⌘A` 全选后打字填不进去、按 `1/2/3` 误触发 `⌘1/⌘2/⌘3` 切换标签页的问题。
+- **全平台客户端快捷键 `keyUp` 精确追踪与失焦自动释放（`ProxyWindowController.swift`, `FullDesktopSystemShortcutTap.swift`, `ProxyWindow.xaml.cs`, `proxy_window.rs`, `RemoteWorkspaceViews.swift`, `RemoteWorkspaceView.kt`）**：
+  - 修复 macOS 客户端在「按住 `⌘` 松开字母键（被 AppKit 默认吞掉 `.keyUp`）」及「先松开 `⌘`/`⌃` 再松开字母键」两种按键顺序下漏发 `isDown: false` 的问题：新增本地 `.keyUp` 事件监听、精确回放按下时的修饰键掩码，并在 `flagsChanged`（松开 `⌘`）与窗口失焦/关闭时自动兜底释放。
+  - 同步加固 Windows（`ProxyWindow`）、Linux GTK4（`proxy_window.rs`）、iPadOS（`DirectRemoteIMETextField`，同时屏蔽隐藏输入框自身拦截 `⌘A`/`⌘C`/`⌘V`）以及 Android 外接实体键盘（`DirectRemoteImeEditText`）的按下/抬起修饰键配对追踪。
+
+#### 🌐 Web 网页端键盘状态控制器与输入法（IME）自愈加固
+- **主工作台、独立弹出窗与画中画（PiP）统一键盘/输入法控制（`deploy/cloudflare-worker/public/web/keymap.js`, `app.js`, `popup.html`, `styles.css`）**：
+  - 过滤纯修饰键单按（防止 `Alt+Tab`、`Win+Space`、`Ctrl+T` 导致远端修饰键卡死），在 `keyUp` 时精确回放 `keyDown` 修饰位，为 macOS 浏览器 `⌘+Key` 自动补齐抬起事件，并为置顶画中画（Document PiP）窗口补齐中文输入法支持。
+  - 新增输入法 `isComposing` 卡死自愈机制（失焦、重聚焦画布、非组合输入或普通物理按键时自动恢复）、候选框跟随点击坐标定位及 14 项自动化回归测试（`test/ime-input.test.mjs`）。
+
 ## [v0.10.7] - 2026-12-10
 
 ### English

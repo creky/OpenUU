@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OpenUU Window</title>
   <link id="dyn-favicon" rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.10.7" />
+  <link rel="stylesheet" href="./styles.css?v=0.10.9-exp.1" />
 </head>
 <body class="popup-mode">
   <header class="popup-bar">
@@ -30,20 +30,19 @@
   </header>
 
   <main id="popup-stage" class="popup-stage">
-    <canvas id="popup-canvas" class="remote-canvas" tabindex="0"></canvas>
+    <canvas id="popup-canvas" class="remote-canvas" tabindex="-1"></canvas>
     <div id="popup-sublayer" class="subwindow-layer"></div>
+    <textarea id="popup-ime" class="ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true"></textarea>
     <div id="popup-drop" class="drop-overlay" hidden>松手将文件直接传到远端窗口</div>
   </main>
-
-  <textarea id="popup-ime" class="ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
 
   <script type="module">
     import {
       buildModifierMask,
-      mapKeyCode,
-      isModifierOnlyCode,
+      moveImeProxyToPoint,
       createImeInputController,
-    } from "./keymap.js?v=0.10.7";
+      createRemoteKeyboardController,
+    } from "./keymap.js?v=0.10.9-exp.1";
 
     const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
     const params = new URLSearchParams(window.location.search);
@@ -338,11 +337,27 @@
       return { x: rx * w, y: ry * h };
     }
 
+    const hasFinePointer = () =>
+      !window.matchMedia?.("(pointer: coarse)")?.matches ||
+      Boolean(window.matchMedia?.("(any-pointer: fine) and (hover: hover)")?.matches);
+
+    function focusPopupIme(force = false) {
+      if (!force && !hasFinePointer()) return;
+      if (document.activeElement !== imeInput) {
+        try {
+          imeInput.focus({ preventScroll: true });
+        } catch {}
+      }
+    }
+
+    canvas.addEventListener("focus", () => focusPopupIme(true));
+
     function bindSurfaceInput(el, getWinId, getSize) {
       el.addEventListener("contextmenu", (e) => e.preventDefault());
       el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         el.setPointerCapture?.(e.pointerId);
+        moveImeProxyToPoint(imeInput, e.clientX, e.clientY, window);
         imeInput.focus({ preventScroll: true });
         const { w, h } = getSize();
         const pt = canvasCoords(e, el, w, h);
@@ -484,45 +499,23 @@
       onKeyTap: (keyCode) => sendPopupKeyTap(keyCode),
     });
 
-    window.addEventListener("keydown", (e) => {
-      if (popupImeController.isComposing || e.isComposing || e.keyCode === 229) return;
-      const kc = mapKeyCode(e);
-      if (kc === null) return;
-      const mods = buildModifierMask(e, remoteOs);
-      // Let browser paste fire for clipboard sync if needed, otherwise forward key
-      if (!isModifierOnlyCode(e.code)) {
-        e.preventDefault();
-        popupImeController.noteKeydownHandled(kc, e.key);
-      }
-      postToMaster({
-        type: "popup_control",
-        cmd: {
-          type: "key",
-          window_id: windowId,
-          key_code: kc,
-          is_down: true,
-          is_repeat: e.repeat,
-          modifiers: mods,
-        },
-      });
+    const popupKeyboard = createRemoteKeyboardController({
+      getWindowId: () => windowId,
+      getRemoteOs: () => remoteOs,
+      isActive: () => Boolean(windowId),
+      imeController: popupImeController,
+      ensureImeFocus: () => focusPopupIme(true),
+      sendKey: (keyCmd) => {
+        postToMaster({
+          type: "popup_control",
+          cmd: { type: "key", ...keyCmd },
+        });
+      },
     });
 
-    window.addEventListener("keyup", (e) => {
-      if (popupImeController.isComposing || e.isComposing || e.keyCode === 229) return;
-      const kc = mapKeyCode(e);
-      if (kc === null) return;
-      postToMaster({
-        type: "popup_control",
-        cmd: {
-          type: "key",
-          window_id: windowId,
-          key_code: kc,
-          is_down: false,
-          is_repeat: false,
-          modifiers: buildModifierMask(e, remoteOs),
-        },
-      });
-    });
+    window.addEventListener("keydown", (e) => popupKeyboard.handleKeyDown(e));
+    window.addEventListener("keyup", (e) => popupKeyboard.handleKeyUp(e));
+    window.addEventListener("blur", () => popupKeyboard.releaseAll());
 
     // Quick shortcut buttons (for Cmd+W / Cmd+C / Cmd+V / Esc without triggering browser close)
     document.querySelectorAll("[data-shortcut]").forEach((btn) => {
@@ -611,23 +604,28 @@
     });
 
     window.addEventListener("focus", () => {
+      focusPopupIme(false);
       postToMaster({ type: "popup_control", cmd: { type: "focus_window", window_id: windowId } });
       triggerKeyframeRecoveryIfStale(1200);
     });
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        focusPopupIme(false);
         triggerKeyframeRecoveryIfStale(400);
       } else {
+        popupKeyboard.releaseAll();
         clearPendingFrames();
       }
     });
 
     window.addEventListener("pagehide", () => {
+      popupKeyboard.releaseAll();
       clearPendingFrames();
     });
 
     window.addEventListener("beforeunload", () => {
+      popupKeyboard.releaseAll();
       clearPendingFrames();
       postToMaster({ type: "popup_closed" });
     });
@@ -718,15 +716,19 @@
       } else if (msg.type === "bring_to_front") {
         try {
           window.focus();
-          canvas.focus({ preventScroll: true });
+          focusPopupIme(true);
         } catch {}
       } else if (msg.type === "close_window") {
         window.close();
       }
     });
 
+    focusPopupIme(false);
     postToMaster({ type: "popup_ready" });
-    window.addEventListener("load", () => postToMaster({ type: "popup_ready" }), { once: true });
+    window.addEventListener("load", () => {
+      focusPopupIme(false);
+      postToMaster({ type: "popup_ready" });
+    }, { once: true });
   </script>
 </body>
 </html>

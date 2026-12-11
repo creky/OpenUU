@@ -2580,6 +2580,12 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
         }
     }
 
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        // Prevent UIKit's standard editing commands (`selectAll:`, `copy:`, `cut:`, `paste:`) on the hidden
+        // sentinel field from intercepting `⌘A` / `⌘C` / `⌘X` / `⌘V` instead of forwarding them to the remote Host.
+        false
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         guard markedTextRange == nil else {
             super.pressesBegan(presses, with: event)
@@ -2621,11 +2627,21 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var unhandled = Set<UIPress>()
         for press in presses {
-            if let usage = press.key?.keyCode, let entry = activeHardwarePresses.removeValue(forKey: usage) {
-                onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
-            } else {
-                unhandled.insert(press)
+            if let usage = press.key?.keyCode {
+                if let entry = activeHardwarePresses.removeValue(forKey: usage) {
+                    onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
+                    continue
+                }
+                if usage == .keyboardLeftGUI || usage == .keyboardRightGUI {
+                    let cmdUsages = activeHardwarePresses.compactMap { ($0.value.mods & MacModifiers.command) != 0 ? $0.key : nil }
+                    for cmdUsage in cmdUsages {
+                        if let entry = activeHardwarePresses.removeValue(forKey: cmdUsage) {
+                            onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
+                        }
+                    }
+                }
             }
+            unhandled.insert(press)
         }
         if !unhandled.isEmpty {
             super.pressesEnded(unhandled, with: event)

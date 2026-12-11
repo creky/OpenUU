@@ -342,6 +342,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         isClosingProgrammatically = true
         displayReadyWatchdogTask?.cancel()
         displayReadyWatchdogTask = nil
+        interactiveView.releaseAllTrackedKeys()
         systemShortcutTap?.stop()
         systemShortcutTap = nil
         teardownDetachedBar()
@@ -351,6 +352,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         displayReadyWatchdogTask?.cancel()
         displayReadyWatchdogTask = nil
+        interactiveView.releaseAllTrackedKeys()
         systemShortcutTap?.stop()
         systemShortcutTap = nil
         teardownDetachedBar()
@@ -369,6 +371,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        interactiveView.releaseAllTrackedKeys()
         systemShortcutTap?.handleWindowResignedKey()
     }
 
@@ -821,9 +824,18 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var pendingDragOutItems: [DragOutItemDescriptor] = []
     private var activeDraggedOutBlobIDs: [String] = []
     private var lastDragEvent: NSEvent?
+    private struct TrackedKeyPress {
+        let windowID: UInt32
+        let wireKeyCode: UInt32
+        let modifiers: UInt32
+        let hadCommand: Bool
+    }
+
     private var lastClickWindowPoint: NSPoint?
     private var isLocalLeftMouseDown = false
     private var didStartLocalDragOut = false
+    private var activeSentKeys: [UInt16: TrackedKeyPress] = [:]
+    private var localKeyUpMonitor: Any?
 
     init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, onDebugLog: ((String) -> Void)? = nil) {
         self.bridge = bridge
@@ -966,6 +978,56 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
                     self.hoverBar.isHidden = true
                 }
             })
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            if localKeyUpMonitor == nil {
+                // macOS `NSApplication.sendEvent(_:)` swallows `.keyUp` events whenever `.command` (`⌘`) is held down,
+                // never delivering them to `NSWindow.sendEvent` or `NSResponder.keyUp(with:)`. Observing `.keyUp` here
+                // ensures `⌘A` / `⌘C` / `⌘V` always send the matching `isDown: false` even while `⌘` remains pressed.
+                localKeyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+                    guard let self,
+                          let win = self.window,
+                          (event.window === win || win.isKeyWindow),
+                          self.activeSentKeys[event.keyCode] != nil else {
+                        return event
+                    }
+                    self.releaseTrackedKey(rawKeyCode: event.keyCode)
+                    return event
+                }
+            }
+        } else {
+            if let monitor = localKeyUpMonitor {
+                NSEvent.removeMonitor(monitor)
+                localKeyUpMonitor = nil
+            }
+            releaseAllTrackedKeys()
+        }
+    }
+
+    @discardableResult
+    private func releaseTrackedKey(rawKeyCode: UInt16) -> Bool {
+        guard let tracked = activeSentKeys.removeValue(forKey: rawKeyCode) else {
+            return false
+        }
+        bridge.sendKey(
+            windowID: tracked.windowID,
+            keyCode: tracked.wireKeyCode,
+            isDown: false,
+            isRepeat: false,
+            modifiers: tracked.modifiers
+        )
+        return true
+    }
+
+    func releaseAllTrackedKeys() {
+        guard !activeSentKeys.isEmpty else { return }
+        let keys = Array(activeSentKeys.keys)
+        for rawKeyCode in keys {
+            releaseTrackedKey(rawKeyCode: rawKeyCode)
         }
     }
 
@@ -1398,12 +1460,25 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             if mods.contains(.command) && event.keyCode == 9 /* V */ {
                 onBeforePasteShortcut?()
             }
+            let wireKey = Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut)
+            let mask = modifierMask(mods)
+            if let prev = activeSentKeys[event.keyCode],
+               !event.isARepeat,
+               (prev.windowID != remoteWindowID || prev.wireKeyCode != wireKey || prev.modifiers != mask) {
+                releaseTrackedKey(rawKeyCode: event.keyCode)
+            }
+            activeSentKeys[event.keyCode] = TrackedKeyPress(
+                windowID: remoteWindowID,
+                wireKeyCode: wireKey,
+                modifiers: mask,
+                hadCommand: mods.contains(.command)
+            )
             bridge.sendKey(
                 windowID: remoteWindowID,
-                keyCode: Self.normalizedRemoteKeyCode(for: event.keyCode, isShortcut: isShortcut),
+                keyCode: wireKey,
                 isDown: true,
                 isRepeat: event.isARepeat,
-                modifiers: modifierMask(mods)
+                modifiers: mask
             )
             return
         }
@@ -1412,6 +1487,11 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func keyUp(with event: NSEvent) {
+        // Always replay the exact `(windowID, wireKeyCode, modifiers)` sent on `keyDown`, even if the user
+        // released `⌘` / `⌃` a few milliseconds BEFORE releasing the letter key (e.g. `⌘A` -> lift `⌘` -> lift `A`).
+        if releaseTrackedKey(rawKeyCode: event.keyCode) {
+            return
+        }
         let mods = event.modifierFlags
         let isShortcut = mods.contains(.command) || mods.contains(.control)
         let isControlKey = Self.nonTextControlKeyCodes.contains(event.keyCode)
@@ -1424,6 +1504,16 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
                 modifiers: modifierMask(mods)
             )
         }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if !event.modifierFlags.contains(.command) && !activeSentKeys.isEmpty {
+            let cmdKeys = activeSentKeys.compactMap { $0.value.hadCommand ? $0.key : nil }
+            for rawKeyCode in cmdKeys {
+                releaseTrackedKey(rawKeyCode: rawKeyCode)
+            }
+        }
+        super.flagsChanged(with: event)
     }
 
     override func doCommand(by selector: Selector) {

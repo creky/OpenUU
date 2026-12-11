@@ -6,25 +6,26 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.10.7";
+import { detectLang, setLang, t } from "./i18n.js?v=0.10.9-exp.1";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
-  mapKeyCode,
-  isModifierOnlyCode,
+  moveImeProxyToPoint,
+  isSelectNavigationKey,
   createImeInputController,
-} from "./keymap.js?v=0.10.7";
+  createRemoteKeyboardController,
+} from "./keymap.js?v=0.10.9-exp.1";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.10.7";
+} from "./media.js?v=0.10.9-exp.1";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.10.7";
+} from "./transport.js?v=0.10.9-exp.1";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -1247,12 +1248,31 @@ async function openDocumentPip(windowId) {
     pipWin.document.title = info?.title || "OpenUU PiP";
     const style = pipWin.document.createElement("style");
     style.textContent =
-      "html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;}canvas{width:100%;height:100%;object-fit:contain;display:block;outline:none;}";
+      "html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;}canvas{width:100%;height:100%;object-fit:contain;display:block;outline:none;}.ime-proxy{position:fixed;left:50%;top:50%;width:1px;height:1px;padding:0;margin:0;border:0;opacity:0;color:transparent;background:transparent;caret-color:transparent;pointer-events:none;resize:none;overflow:hidden;z-index:-1;}";
     pipWin.document.head.appendChild(style);
     const canvas = pipWin.document.createElement("canvas");
-    canvas.tabIndex = 0;
+    canvas.tabIndex = -1;
     pipWin.document.body.appendChild(canvas);
+    const pipIme = pipWin.document.createElement("textarea");
+    pipIme.className = "ime-proxy";
+    pipIme.autocomplete = "off";
+    pipIme.autocapitalize = "off";
+    pipIme.spellcheck = false;
+    pipIme.setAttribute("autocorrect", "off");
+    pipIme.setAttribute("aria-hidden", "true");
+    pipWin.document.body.appendChild(pipIme);
     const ctx = canvas.getContext("2d", { alpha: false });
+
+    const focusPipIme = (force = false) => {
+      if (pipWin.closed) return;
+      if (!force && !hasFineMousePointer()) return;
+      if (pipWin.document.activeElement !== pipIme) {
+        try {
+          pipIme.focus({ preventScroll: true });
+        } catch {}
+      }
+    };
+    canvas.addEventListener("focus", () => focusPipIme(true));
 
     // Paint the captured stage snapshot immediately so PiP opens with 0ms blank flash
     if (initialSnapshot) {
@@ -1268,43 +1288,41 @@ async function openDocumentPip(windowId) {
         const cur = state.windows.get(windowId);
         return { w: cur?.width || canvas.width || 640, h: cur?.height || canvas.height || 480 };
       },
-      canvas
+      pipIme
     );
 
-    // Forward keyboard input & window focus while the always-on-top PiP window is focused
-    const onPipKeyDown = (e) => {
-      if (!state.client || e.isComposing || e.keyCode === 229) return;
-      const kc = mapKeyCode(e);
-      if (kc === null) return;
-      if (!isModifierOnlyCode(e.code)) e.preventDefault();
-      state.client.sendControl({
-        type: "key",
-        window_id: windowId,
-        key_code: kc,
-        is_down: true,
-        is_repeat: e.repeat,
-        modifiers: buildModifierMask(e, state.remoteOs),
-      });
-    };
-    const onPipKeyUp = (e) => {
-      if (!state.client || e.isComposing || e.keyCode === 229) return;
-      const kc = mapKeyCode(e);
-      if (kc === null) return;
-      state.client.sendControl({
-        type: "key",
-        window_id: windowId,
-        key_code: kc,
-        is_down: false,
-        is_repeat: false,
-        modifiers: buildModifierMask(e, state.remoteOs),
-      });
-    };
+    // Forward keyboard + CJK IME input & window focus while the always-on-top PiP window is focused
+    const pipImeController = createImeInputController(pipIme, {
+      isActive: () => Boolean(state.client && !pipWin.closed),
+      onTextCommit: (text) => {
+        state.client?.sendControl({ type: "text_commit", window_id: windowId, text });
+        armInteractionFrameWatchdog(windowId);
+      },
+      onKeyTap: (keyCode) => sendRemoteKeyTap(windowId, keyCode),
+    });
+
+    const pipKeyboard = createRemoteKeyboardController({
+      getWindowId: () => windowId,
+      getRemoteOs: () => state.remoteOs,
+      isActive: () => Boolean(state.client && !pipWin.closed),
+      imeController: pipImeController,
+      ensureImeFocus: () => focusPipIme(true),
+      sendKey: (keyCmd) => state.client?.sendControl({ type: "key", ...keyCmd }),
+      onAfterKeySent: (wid) => armInteractionFrameWatchdog(wid),
+    });
+
+    const onPipKeyDown = (e) => pipKeyboard.handleKeyDown(e);
+    const onPipKeyUp = (e) => pipKeyboard.handleKeyUp(e);
     const onPipFocus = () => {
+      focusPipIme(false);
       state.client?.sendControl({ type: "focus_window", window_id: windowId });
     };
+    const onPipBlur = () => pipKeyboard.releaseAll();
     pipWin.addEventListener("keydown", onPipKeyDown);
     pipWin.addEventListener("keyup", onPipKeyUp);
     pipWin.addEventListener("focus", onPipFocus);
+    pipWin.addEventListener("blur", onPipBlur);
+    focusPipIme(false);
 
     // Sync Document PiP window resizes -> remote Host ResizeWindowRequest (for app windows)
     let lastPipW = Math.round(pipWin.innerWidth || w);
@@ -1355,6 +1373,8 @@ async function openDocumentPip(windowId) {
         clearTimeout(resizeTimer);
         resizeTimer = null;
       }
+      pipKeyboard.releaseAll();
+      pipImeController.destroy();
       try {
         pipRo?.disconnect();
       } catch {}
@@ -1363,6 +1383,7 @@ async function openDocumentPip(windowId) {
         pipWin.removeEventListener("keydown", onPipKeyDown);
         pipWin.removeEventListener("keyup", onPipKeyUp);
         pipWin.removeEventListener("focus", onPipFocus);
+        pipWin.removeEventListener("blur", onPipBlur);
       } catch {}
     };
 
@@ -1743,6 +1764,9 @@ function selectActiveWindow(windowId) {
     return;
   }
   const switched = state.activeWindowId !== windowId;
+  if (switched) {
+    stageKeyboard?.releaseAll();
+  }
   state.activeWindowId = windowId;
   renderWindowTabs();
   renderAppsSidebar();
@@ -1757,6 +1781,7 @@ function selectActiveWindow(windowId) {
     syncMobileViewportToHost(true);
     state.client?.sendControl({ type: "request_keyframe", window_id: windowId });
     layoutStageSubwindows();
+    focusStageIme();
   } else {
     el.canvasHost.hidden = true;
     el.emptyStage.hidden = false;
@@ -2233,7 +2258,18 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
       return;
     }
 
-    if (!(focusTarget === el.stageIme && el.mobileInputBar && !el.mobileInputBar.hidden)) {
+    moveImeProxyToPoint(
+      focusTarget,
+      e.clientX,
+      e.clientY,
+      canvasEl.ownerDocument?.defaultView || window
+    );
+    const keepMobileBarFocused =
+      e.pointerType === "touch" &&
+      focusTarget === el.stageIme &&
+      el.mobileInputBar &&
+      !el.mobileInputBar.hidden;
+    if (!keepMobileBarFocused) {
       focusTarget?.focus({ preventScroll: true });
     }
     const { w, h } = getSize();
@@ -2431,6 +2467,15 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
           state.client.sendControl({ type: "mouse", window_id: wid, x: pt.x, y: pt.y, event_type: 1, button: 0, click_count: clicks, modifiers: 0 });
           state.client.sendControl({ type: "mouse", window_id: wid, x: pt.x, y: pt.y, event_type: 2, button: 0, click_count: clicks, modifiers: 0 });
         }
+        // Release focus from any toolbar <select>/<button> on touch tap so attached physical keyboards (2-in-1 / iPad) can type immediately
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "SELECT" || activeTag === "BUTTON") {
+          document.activeElement.blur?.();
+        }
+        if (hasFineMousePointer()) {
+          moveImeProxyToPoint(focusTarget, e.clientX, e.clientY, canvasEl.ownerDocument?.defaultView || window);
+          focusTarget?.focus({ preventScroll: true });
+        }
         touchBrakedMomentum = false;
         armInteractionFrameWatchdog(wid);
       }
@@ -2518,8 +2563,54 @@ function sendRemoteKeyTap(windowId, keyCode, modifiers = 0) {
   armInteractionFrameWatchdog(windowId);
 }
 
+function hasFineMousePointer() {
+  return (
+    !window.matchMedia?.("(pointer: coarse)")?.matches ||
+    Boolean(window.matchMedia?.("(any-pointer: fine) and (hover: hover)")?.matches)
+  );
+}
+
+function focusStageIme({ force = false } = {}) {
+  if (
+    !state.client ||
+    !state.activeWindowId ||
+    el.workbench.hidden ||
+    isWindowDetached(state.activeWindowId)
+  ) {
+    return;
+  }
+  if (!force && !hasFineMousePointer()) return;
+  if (
+    !force &&
+    el.mobileInputBar &&
+    !el.mobileInputBar.hidden &&
+    document.activeElement === el.mobileTextInput
+  ) {
+    return;
+  }
+  if (document.activeElement !== el.stageIme) {
+    try {
+      el.stageIme.focus({ preventScroll: true });
+    } catch {}
+  }
+}
+
+el.stageCanvas.addEventListener("focus", () => focusStageIme({ force: true }));
+el.viewportWrap.addEventListener("pointerdown", (e) => {
+  if (e.target === el.viewportWrap || e.target === el.canvasHost) {
+    moveImeProxyToPoint(el.stageIme, e.clientX, e.clientY, window);
+    focusStageIme();
+  }
+});
+
 const stageImeController = createImeInputController(el.stageIme, {
-  isActive: () => Boolean(state.client && state.activeWindowId && !el.workbench.hidden),
+  isActive: () =>
+    Boolean(
+      state.client &&
+        state.activeWindowId &&
+        !el.workbench.hidden &&
+        !isWindowDetached(state.activeWindowId)
+    ),
   onTextCommit: (text) => {
     state.client?.sendControl({
       type: "text_commit",
@@ -2531,52 +2622,55 @@ const stageImeController = createImeInputController(el.stageIme, {
   onKeyTap: (keyCode) => sendRemoteKeyTap(state.activeWindowId, keyCode),
 });
 
-window.addEventListener("keydown", (e) => {
-  if (!state.client || !state.activeWindowId || el.workbench.hidden) return;
-  const active = document.activeElement;
-  const tag = active?.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || active === el.mobileTextInput) return;
-  if (stageImeController.isComposing || e.isComposing || e.keyCode === 229) return;
-
-  const kc = mapKeyCode(e);
-  if (kc === null) return;
-  if (!isModifierOnlyCode(e.code)) {
-    e.preventDefault();
-    stageImeController.noteKeydownHandled(kc, e.key);
-  }
-  state.client.sendControl({
-    type: "key",
-    window_id: state.activeWindowId,
-    key_code: kc,
-    is_down: true,
-    is_repeat: e.repeat,
-    modifiers: buildModifierMask(e, state.remoteOs),
-  });
-  armInteractionFrameWatchdog(state.activeWindowId);
+const stageKeyboard = createRemoteKeyboardController({
+  getWindowId: () => state.activeWindowId,
+  getRemoteOs: () => state.remoteOs,
+  isActive: () =>
+    Boolean(
+      state.client &&
+        state.activeWindowId &&
+        !el.workbench.hidden &&
+        !isWindowDetached(state.activeWindowId)
+    ),
+  imeController: stageImeController,
+  ensureImeFocus: () => focusStageIme({ force: true }),
+  shouldIgnoreEvent: (e) => {
+    const active = document.activeElement;
+    if (!active || active === el.stageIme) return false;
+    if (active === el.mobileTextInput) return true;
+    const tag = active.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || active.isContentEditable) {
+      return true;
+    }
+    if (tag === "SELECT") {
+      if (isSelectNavigationKey(e)) return true;
+      // Typing any character/shortcut after changing a toolbar <select> immediately returns focus to remote input
+      active.blur?.();
+      return false;
+    }
+    return false;
+  },
+  sendKey: (keyCmd) => {
+    state.client?.sendControl({ type: "key", ...keyCmd });
+  },
+  onAfterKeySent: (wid) => armInteractionFrameWatchdog(wid),
 });
 
-window.addEventListener("keyup", (e) => {
-  if (!state.client || !state.activeWindowId || el.workbench.hidden) return;
-  const active = document.activeElement;
-  const tag = active?.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || active === el.mobileTextInput) return;
-  if (stageImeController.isComposing || e.isComposing || e.keyCode === 229) return;
+window.addEventListener("keydown", (e) => stageKeyboard.handleKeyDown(e));
+window.addEventListener("keyup", (e) => stageKeyboard.handleKeyUp(e));
+window.addEventListener("blur", () => stageKeyboard.releaseAll());
+window.addEventListener("focus", () => focusStageIme());
 
-  const kc = mapKeyCode(e);
-  if (kc === null) return;
-  state.client.sendControl({
-    type: "key",
-    window_id: state.activeWindowId,
-    key_code: kc,
-    is_down: false,
-    is_repeat: false,
-    modifiers: buildModifierMask(e, state.remoteOs),
-  });
-});
-
-// Mobile floating keyboard input bar (visible text input + Send + quick keys)
+// Mobile floating keyboard input bar (visible text input + Send + quick keys).
+// Exclude touchscreen laptops / 2-in-1s that also have a fine mouse/trackpad pointer.
 function isMobileKeyboardMode() {
-  return IS_TOUCH_CAPABLE || window.innerWidth <= 760;
+  if (Boolean(window.matchMedia?.("(any-pointer: fine) and (hover: hover)")?.matches)) {
+    return false;
+  }
+  return (
+    Boolean(window.matchMedia?.("(pointer: coarse)")?.matches) ||
+    (IS_TOUCH_CAPABLE && window.innerWidth <= 760)
+  );
 }
 
 function updateMobileInputBarPosition() {
@@ -2691,11 +2785,16 @@ el.viewportWrap.addEventListener("drop", async (e) => {
 
 window.addEventListener("resize", () => fitStageCanvas());
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && state.client && state.activeWindowId && !isWindowDetached(state.activeWindowId)) {
-    const last = state.lastPaintByWindow.get(state.activeWindowId) || 0;
-    if (performance.now() - last > 800) {
-      triggerWindowKeyframeRecovery(state.activeWindowId, 800);
+  if (document.visibilityState === "visible") {
+    if (state.client && state.activeWindowId && !isWindowDetached(state.activeWindowId)) {
+      focusStageIme();
+      const last = state.lastPaintByWindow.get(state.activeWindowId) || 0;
+      if (performance.now() - last > 800) {
+        triggerWindowKeyframeRecovery(state.activeWindowId, 800);
+      }
     }
+  } else {
+    stageKeyboard.releaseAll();
   }
 });
 
@@ -2823,6 +2922,7 @@ async function startConnect(ev) {
 }
 
 function teardownSessionUI() {
+  stageKeyboard?.releaseAll();
   if (state.client) {
     state.client.close(false);
     state.client = null;
@@ -2884,11 +2984,13 @@ el.btnLangSwitch.addEventListener("click", () => {
 
 el.btnRefreshApps.addEventListener("click", () => {
   state.client?.sendControl({ type: "list_apps_req", include_installed: true });
+  focusStageIme();
 });
 
 el.btnTouchFit?.addEventListener("click", () => {
   state.touchFitMode = !state.touchFitMode;
   renderTouchFitButton();
+  focusStageIme();
 });
 
 el.btnLayoutFit?.addEventListener("click", () => {
@@ -2897,12 +2999,15 @@ el.btnLayoutFit?.addEventListener("click", () => {
   renderTouchFitButton();
   fitStageCanvas();
   syncMobileViewportToHost(true);
+  focusStageIme();
 });
 
 el.selSnugDensity?.addEventListener("change", () => {
   state.snugDensityPct = Number(el.selSnugDensity.value) || 100;
   localStorage.setItem("openuu_web_snug_density", String(state.snugDensityPct));
   syncMobileViewportToHost(true);
+  el.selSnugDensity.blur();
+  focusStageIme();
 });
 
 el.btnPopoutActive.addEventListener("click", () => popOutWindow(state.activeWindowId));
@@ -2910,6 +3015,8 @@ el.btnPipActive.addEventListener("click", () => openDocumentPip(state.activeWind
 
 el.selQuality.addEventListener("change", () => {
   sendStreamQuality(Number(el.selQuality.value) || 0);
+  el.selQuality.blur();
+  focusStageIme();
 });
 
 el.btnAudioToggle.addEventListener("click", () => {
@@ -2921,6 +3028,7 @@ el.btnAudioToggle.addEventListener("click", () => {
     mute_host: state.audioEnabled && state.muteHost,
   });
   renderAudioButtons();
+  focusStageIme();
 });
 
 el.btnMuteHost.addEventListener("click", () => {
@@ -2931,6 +3039,7 @@ el.btnMuteHost.addEventListener("click", () => {
     mute_host: state.muteHost,
   });
   renderAudioButtons();
+  focusStageIme();
 });
 
 el.btnClipboardSync.addEventListener("click", async () => {
@@ -2948,6 +3057,8 @@ el.btnClipboardSync.addEventListener("click", async () => {
     }
   } catch (e) {
     showToast(String(e?.message || e));
+  } finally {
+    focusStageIme();
   }
 });
 
@@ -2962,6 +3073,7 @@ el.btnFullscreen.addEventListener("click", async () => {
       await document.exitFullscreen();
     }
   } catch {}
+  focusStageIme();
 });
 
 document.addEventListener("fullscreenchange", () => {
@@ -2978,7 +3090,10 @@ document.addEventListener("fullscreenchange", () => {
   if (!isFs && navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
     navigator.keyboard.unlock();
   }
-  setTimeout(() => fitStageCanvas(), 60);
+  setTimeout(() => {
+    fitStageCanvas();
+    focusStageIme();
+  }, 60);
 });
 
 el.btnDisconnect.addEventListener("click", () => teardownSessionUI());
@@ -2991,9 +3106,11 @@ document.querySelectorAll("[data-shortcut]").forEach((btn) => {
 });
 
 el.btnFocusIme.addEventListener("click", () => {
+  stageImeController.reset();
   if (isMobileKeyboardMode() && el.mobileInputBar) {
     setMobileInputBarOpen(el.mobileInputBar.hidden);
   } else {
+    setMobileInputBarOpen(false);
     el.stageIme.focus({ preventScroll: true });
   }
 });

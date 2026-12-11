@@ -4325,6 +4325,7 @@ private fun DirectRemoteImeHost(
     DisposableEffect(Unit) {
         onDispose {
             hostEditText?.let { et ->
+                et.releaseAllActiveHardwarePresses()
                 val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.hideSoftInputFromWindow(et.windowToken, 0)
                 et.clearFocus()
@@ -4409,6 +4410,16 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
     var lastShownSeq: Long = -1L
     var wasRequested: Boolean = false
     private var internalMutation: Boolean = false
+    private val activeHardwarePresses = mutableMapOf<Int, Pair<Int, Int>>()
+
+    fun releaseAllActiveHardwarePresses() {
+        if (activeHardwarePresses.isEmpty()) return
+        val entries = activeHardwarePresses.values.toList()
+        activeHardwarePresses.clear()
+        for ((macCode, downMods) in entries) {
+            onKeyEventCallback?.invoke(macCode, false, false, if (downMods != 0) downMods else null)
+        }
+    }
 
     private fun isComposingNow(): Boolean {
         val s = text ?: return false
@@ -4524,17 +4535,30 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
         val isRepeat = event.repeatCount > 0
         val explicitMods: Int? = if (mods != 0) mods else null
 
+        if (!isDown) {
+            val tracked = activeHardwarePresses.remove(event.keyCode)
+            if (tracked != null) {
+                val (macCode, downMods) = tracked
+                onKeyEventCallback?.invoke(macCode, false, false, if (downMods != 0) downMods else null)
+                return true
+            }
+        }
+
         val special = mapSpecialAndroidKeyCode(event.keyCode)
         if (special != null) {
-            if (isDown) resetToSentinel()
+            if (isDown) {
+                resetToSentinel()
+                activeHardwarePresses[event.keyCode] = special to mods
+            }
             onKeyEventCallback?.invoke(special, isDown, isRepeat, explicitMods)
             return true
         }
-        if (hasCmdCtrlAlt) {
+        if (isDown && hasCmdCtrlAlt) {
             val code = mapShortcutAndroidKeyCode(event.keyCode)
             if (code != null) {
-                if (isDown) resetToSentinel()
-                onKeyEventCallback?.invoke(code, isDown, isRepeat, mods)
+                resetToSentinel()
+                activeHardwarePresses[event.keyCode] = code to mods
+                onKeyEventCallback?.invoke(code, true, isRepeat, mods)
                 return true
             }
         }

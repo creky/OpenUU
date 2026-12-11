@@ -950,21 +950,24 @@ impl SessionWindowController {
 
         let key_ctrl = gtk4::EventControllerKey::new();
         key_ctrl.set_im_context(Some(&im_ctx));
+        let active_keys: Rc<RefCell<HashMap<u32, (u32, u32)>>> = Rc::new(RefCell::new(HashMap::new()));
         {
             let br = self.session.bridge().clone();
             let sess = self.session.clone();
             let prefs = self.prefs.clone();
+            let active_keys = active_keys.clone();
             key_ctrl.connect_key_pressed(move |_, _keyval, keycode, state| {
+                let evdev = keycode.saturating_sub(8) as u16;
+                if is_modifier_evdev(evdev) {
+                    return glib::Propagation::Stop;
+                }
                 let map_mac =
                     prefs.borrow().map_ctrl_to_mac_cmd && sess.peer_os().eq_ignore_ascii_case("macos");
                 let mods = gdk_mods_to_wire(state, map_mac);
                 if let Some(cg) = x11_keycode_to_cg_keycode(keycode) {
-                    let evdev = keycode.saturating_sub(8) as u16;
-                    let final_mods = if is_modifier_evdev(evdev) {
-                        mods
-                    } else {
-                        mods & (MOD_CMD | MOD_CTRL | crate::keycode::MOD_ALT | crate::keycode::MOD_SHIFT)
-                    };
+                    let final_mods =
+                        mods & (MOD_CMD | MOD_CTRL | crate::keycode::MOD_ALT | crate::keycode::MOD_SHIFT);
+                    active_keys.borrow_mut().insert(keycode, (cg, final_mods));
                     let _ = br.send_key_event(main_window_id, cg, true, false, final_mods);
                 }
                 glib::Propagation::Stop
@@ -974,12 +977,30 @@ impl SessionWindowController {
             let br = self.session.bridge().clone();
             let sess = self.session.clone();
             let prefs = self.prefs.clone();
+            let active_keys = active_keys.clone();
             key_ctrl.connect_key_released(move |_, _keyval, keycode, state| {
+                let evdev = keycode.saturating_sub(8) as u16;
+                if is_modifier_evdev(evdev) {
+                    return;
+                }
+                if let Some((cg, down_mods)) = active_keys.borrow_mut().remove(&keycode) {
+                    let _ = br.send_key_event(main_window_id, cg, false, false, down_mods);
+                    return;
+                }
                 let map_mac =
                     prefs.borrow().map_ctrl_to_mac_cmd && sess.peer_os().eq_ignore_ascii_case("macos");
                 let mods = gdk_mods_to_wire(state, map_mac);
                 if let Some(cg) = x11_keycode_to_cg_keycode(keycode) {
                     let _ = br.send_key_event(main_window_id, cg, false, false, mods);
+                }
+            });
+        }
+        {
+            let br = self.session.bridge().clone();
+            key_ctrl.connect_leave(move |_| {
+                let drained: Vec<(u32, u32)> = active_keys.borrow_mut().drain().map(|(_, v)| v).collect();
+                for (cg, down_mods) in drained {
+                    let _ = br.send_key_event(main_window_id, cg, false, false, down_mods);
                 }
             });
         }

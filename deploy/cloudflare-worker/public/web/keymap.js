@@ -214,11 +214,33 @@ export function isModifierOnlyCode(code) {
 
 export const IME_SENTINEL = "\u200B";
 
+export function moveImeProxyToPoint(inputEl, clientX, clientY, view = typeof window !== "undefined" ? window : null) {
+  if (!inputEl || !inputEl.style) return;
+  const vw = view?.innerWidth || 1280;
+  const vh = view?.innerHeight || 800;
+  const x = Math.max(4, Math.min(vw - 8, Math.round(Number(clientX) || vw / 2)));
+  const y = Math.max(4, Math.min(vh - 8, Math.round(Number(clientY) || vh / 2)));
+  inputEl.style.left = `${x}px`;
+  inputEl.style.top = `${y}px`;
+}
+
+export function isImeProcessKeyEvent(e) {
+  return Boolean(
+    e &&
+      (e.isComposing ||
+        e.keyCode === 229 ||
+        e.which === 229 ||
+        e.key === "Process" ||
+        e.key === "Dead")
+  );
+}
+
 /**
- * Unified IME / mobile software-keyboard input controller for an offscreen proxy
+ * Unified IME / mobile software-keyboard input controller for an in-viewport proxy
  * `<textarea>`. Handles:
  * - Composed text (`compositionstart` / `compositionend`) for CJK & swipe keyboards
- * - Non-composed text (`input`) for mobile ASCII, numbers, punctuation, emoji, paste
+ * - Self-healing `isComposing` state across `blur`, `focus`, and missed `compositionend`
+ * - Non-composed text (`input`) for mobile & Windows IME English-mode ASCII, numbers, punctuation, emoji, paste
  * - Mobile Backspace / Delete / Enter via `beforeinput` + sentinel fallback
  * - Deduplication against physical `keydown`, `beforeinput`, and trailing post-composition `input`
  */
@@ -233,6 +255,7 @@ export function createImeInputController(
 ) {
   let isComposing = false;
   let hadSentinel = false;
+  let lastCompositionActivityAt = -Infinity;
   let lastCompositionText = "";
   let lastCompositionAt = -Infinity;
   let lastBeforeInputType = "";
@@ -265,14 +288,39 @@ export function createImeInputController(
   const wasBeforeInputHandled = (kind) =>
     lastBeforeInputType === kind && now() - lastBeforeInputAt < 80;
 
+  const isExplicitNonCompositionInput = (e) => {
+    if (!e || e.isComposing !== false) return false;
+    const t = String(e.inputType || "");
+    if (!t) return false;
+    return !t.toLowerCase().includes("composition");
+  };
+
   const onFocus = () => {
-    if (!isComposing && !inputEl.value) {
+    // A freshly focused proxy textarea cannot carry over an active composition from before focus;
+    // clearing `isComposing` here ensures clicking the canvas always heals any interrupted IME session.
+    isComposing = false;
+    if (!inputEl.value || !String(inputEl.value).includes(IME_SENTINEL)) {
+      resetToSentinel();
+    }
+  };
+
+  const onBlur = () => {
+    // Browsers / third-party IMEs do not reliably fire `compositionend` if focus leaves mid-composition
+    // (Alt+Tab, Cmd+Tab, toolbar click, fullscreen transition, or OS IME switch).
+    if (isComposing) {
+      isComposing = false;
       resetToSentinel();
     }
   };
 
   const onCompositionStart = () => {
     isComposing = true;
+    lastCompositionActivityAt = now();
+  };
+
+  const onCompositionUpdate = () => {
+    isComposing = true;
+    lastCompositionActivityAt = now();
   };
 
   const onCompositionEnd = (e) => {
@@ -287,7 +335,14 @@ export function createImeInputController(
   };
 
   const onBeforeInput = (e) => {
-    if (!isActive() || isComposing || e?.isComposing) return;
+    if (!isActive()) return;
+    if (isComposing && isExplicitNonCompositionInput(e)) {
+      isComposing = false;
+    }
+    if (isComposing || e?.isComposing) {
+      lastCompositionActivityAt = now();
+      return;
+    }
     const inputType = e?.inputType || "";
     if (inputType === "deleteContentBackward") {
       e?.preventDefault?.();
@@ -325,7 +380,13 @@ export function createImeInputController(
       resetToSentinel();
       return;
     }
-    if (isComposing || e?.isComposing) return;
+    if (isComposing && isExplicitNonCompositionInput(e)) {
+      isComposing = false;
+    }
+    if (isComposing || e?.isComposing) {
+      lastCompositionActivityAt = now();
+      return;
+    }
 
     const inputType = e?.inputType || "";
     if (inputType === "insertCompositionText" || inputType === "insertFromComposition") {
@@ -407,7 +468,9 @@ export function createImeInputController(
   };
 
   inputEl.addEventListener("focus", onFocus);
+  inputEl.addEventListener("blur", onBlur);
   inputEl.addEventListener("compositionstart", onCompositionStart);
+  inputEl.addEventListener("compositionupdate", onCompositionUpdate);
   inputEl.addEventListener("compositionend", onCompositionEnd);
   inputEl.addEventListener("beforeinput", onBeforeInput);
   inputEl.addEventListener("input", onInput);
@@ -415,6 +478,25 @@ export function createImeInputController(
   return {
     get isComposing() {
       return isComposing;
+    },
+    reconcileKeydown(e) {
+      if (!isComposing) return false;
+      if (isImeProcessKeyEvent(e)) {
+        lastCompositionActivityAt = now();
+        return true;
+      }
+      // A clean non-IME keydown (`!e.isComposing`, `keyCode !== 229`, `key !== "Process"`) means any prior
+      // composition ended without delivering `compositionend` (e.g. Shift IME mode toggle or aborted candidate).
+      if (
+        !isModifierOnlyCode(e?.code || "") ||
+        (typeof document !== "undefined" && document.activeElement !== inputEl) ||
+        now() - lastCompositionActivityAt > 1200
+      ) {
+        isComposing = false;
+        resetToSentinel();
+        return false;
+      }
+      return true;
     },
     noteKeydownHandled(keyCode, key = "") {
       lastKeydownCode = keyCode;
@@ -430,10 +512,182 @@ export function createImeInputController(
     },
     destroy() {
       inputEl.removeEventListener("focus", onFocus);
+      inputEl.removeEventListener("blur", onBlur);
       inputEl.removeEventListener("compositionstart", onCompositionStart);
+      inputEl.removeEventListener("compositionupdate", onCompositionUpdate);
       inputEl.removeEventListener("compositionend", onCompositionEnd);
       inputEl.removeEventListener("beforeinput", onBeforeInput);
       inputEl.removeEventListener("input", onInput);
+    },
+  };
+}
+
+const SELECT_NAVIGATION_CODES = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Enter",
+  "NumpadEnter",
+  "Space",
+  "Escape",
+  "Tab",
+]);
+
+export function isSelectNavigationKey(e) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return false;
+  return SELECT_NAVIGATION_CODES.has(e.code || "") || SELECT_NAVIGATION_CODES.has(e.key || "");
+}
+
+/**
+ * Stateful remote keyboard dispatcher shared across the main workbench, Pop-Out windows,
+ * and Document Picture-in-Picture windows. Prevents all "mouse works, keyboard dead" failure modes:
+ * 1. Never forwards standalone modifier-only keydown/keyup (`Shift`/`Ctrl`/`Alt`/`Meta`) that latch
+ *    `VK_CONTROL` / `VK_MENU` / `VK_LWIN` down on the Host when `Alt+Tab` / `Win+Space` / `Ctrl+T` swallows `keyup`.
+ * 2. Remembers the exact `modifiers` bitmask sent with each `is_down: true` and replays that exact mask on
+ *    `is_down: false`, so lifting `Ctrl`/`Shift`/`Alt` 5ms before lifting `C`/`V`/`A` always releases the
+ *    synthesized modifier on Windows & Linux Hosts.
+ * 3. Auto-synthesizes `is_down: false` for `Meta+<Key>` chords on macOS browsers (which swallow `keyup`
+ *    while `⌘` is held) and flushes held keys on `Meta` `keyup`, `blur`, `visibilitychange`, or window switch.
+ * 4. Proactively re-focuses the IME proxy `<textarea>` before IME `keyCode === 229` events are lost.
+ */
+export function createRemoteKeyboardController({
+  getWindowId,
+  getRemoteOs = () => "macos",
+  isActive = () => true,
+  imeController = null,
+  ensureImeFocus = null,
+  shouldIgnoreEvent = null,
+  sendKey,
+  onAfterKeySent = null,
+  localIsMac = LOCAL_IS_MAC,
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = (id) => clearTimeout(id),
+}) {
+  // keyCode -> { windowId, modifiers, autoReleaseTimer }
+  const activeKeys = new Map();
+
+  const releaseKey = (keyCode) => {
+    const entry = activeKeys.get(keyCode);
+    if (!entry) return false;
+    activeKeys.delete(keyCode);
+    if (entry.autoReleaseTimer) {
+      clearTimer(entry.autoReleaseTimer);
+    }
+    sendKey?.({
+      window_id: entry.windowId,
+      key_code: keyCode,
+      is_down: false,
+      is_repeat: false,
+      modifiers: entry.modifiers,
+    });
+    return true;
+  };
+
+  const releaseAllHeldKeys = () => {
+    for (const kc of Array.from(activeKeys.keys())) {
+      releaseKey(kc);
+    }
+  };
+
+  const releaseAll = () => {
+    releaseAllHeldKeys();
+    imeController?.reset?.();
+  };
+
+  const scheduleMetaAutoRelease = (kc, entry) => {
+    if (entry.autoReleaseTimer) {
+      clearTimer(entry.autoReleaseTimer);
+    }
+    entry.autoReleaseTimer = setTimer(() => {
+      const cur = activeKeys.get(kc);
+      if (cur === entry) {
+        cur.autoReleaseTimer = null;
+        releaseKey(kc);
+      }
+    }, 40);
+  };
+
+  const handleKeyDown = (e) => {
+    if (!isActive()) return;
+    const windowId = getWindowId?.() || 0;
+    if (!windowId) return;
+    if (shouldIgnoreEvent?.(e)) return;
+
+    // Ensure the IME proxy `<textarea>` holds focus BEFORE returning on `keyCode === 229` so
+    // Windows/macOS IME keystrokes always flow into `compositionend` / `input` instead of a non-editable element.
+    ensureImeFocus?.(e);
+
+    const stillComposing = imeController ? imeController.reconcileKeydown(e) : false;
+    if (stillComposing || imeController?.isComposing || isImeProcessKeyEvent(e)) {
+      return;
+    }
+
+    const kc = mapKeyCode(e);
+    if (kc === null) return;
+    if (isModifierOnlyCode(e.code)) {
+      return;
+    }
+
+    e.preventDefault?.();
+    imeController?.noteKeydownHandled?.(kc, e.key);
+
+    const mods = buildModifierMask(e, getRemoteOs());
+    const existing = activeKeys.get(kc);
+    if (existing && !e.repeat && (existing.windowId !== windowId || existing.modifiers !== mods)) {
+      releaseKey(kc);
+    }
+
+    sendKey?.({
+      window_id: windowId,
+      key_code: kc,
+      is_down: true,
+      is_repeat: Boolean(e.repeat),
+      modifiers: mods,
+    });
+
+    let entry = activeKeys.get(kc);
+    if (!entry) {
+      entry = { windowId, modifiers: mods, autoReleaseTimer: null };
+      activeKeys.set(kc, entry);
+    } else {
+      entry.windowId = windowId;
+      entry.modifiers = mods;
+    }
+
+    // macOS AppKit / browsers swallow `keyup` for non-modifier keys released while `⌘` (`metaKey`) is held.
+    if (localIsMac && e.metaKey) {
+      scheduleMetaAutoRelease(kc, entry);
+    }
+
+    onAfterKeySent?.(windowId);
+  };
+
+  const handleKeyUp = (e) => {
+    if (e?.code === "MetaLeft" || e?.code === "MetaRight") {
+      if (localIsMac && activeKeys.size > 0) {
+        releaseAllHeldKeys();
+      }
+      return;
+    }
+    if (isModifierOnlyCode(e?.code || "")) {
+      return;
+    }
+    const kc = mapKeyCode(e);
+    if (kc === null) return;
+    // Always release if `kc` was tracked as pressed, even if IME started or UI focus shifted mid-keypress.
+    if (activeKeys.has(kc)) {
+      releaseKey(kc);
+    }
+  };
+
+  return {
+    handleKeyDown,
+    handleKeyUp,
+    releaseKey,
+    releaseAll,
+    get activeKeyCount() {
+      return activeKeys.size;
     },
   };
 }
