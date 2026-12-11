@@ -727,7 +727,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="1" />
-                        <RowDefinition Height="*" />
+                        <RowDefinition x:Name="DevicesGridRow" Height="*" MinHeight="80" />
                         <RowDefinition x:Name="DrawerSplitterRow" Height="0" />
                         <RowDefinition x:Name="DrawerContentRow" Height="0" />
                     </Grid.RowDefinitions>
@@ -795,13 +795,18 @@
                     </Grid>
 
                     <!-- Resizable Handle -->
-                    <GridSplitter Grid.Row="3"
+                    <GridSplitter x:Name="DrawerGridSplitter"
+                                  Grid.Row="3"
                                   Height="8"
                                   HorizontalAlignment="Stretch"
                                   VerticalAlignment="Center"
                                   Style="{StaticResource ModernHorizontalSplitterStyle}"
                                   ShowsPreview="False"
-                                  ResizeDirection="Rows" />
+                                  ResizeDirection="Rows"
+                                  DragStarted="DrawerGridSplitter_DragStarted"
+                                  DragDelta="DrawerGridSplitter_DragDelta"
+                                  DragCompleted="DrawerGridSplitter_DragCompleted"
+                                  MouseDoubleClick="DrawerGridSplitter_MouseDoubleClick" />
 
                     <!-- Bottom Docked Multi-Host Concurrent App Launcher -->
                     <Grid Grid.Row="4" Background="{StaticResource CardBg}">
@@ -850,7 +855,7 @@
 
                         <Border Grid.Row="1" Background="{StaticResource DividerBrush}" />
 
-                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer x:Name="DrawerAppsScroller" Grid.Row="2" VerticalScrollBarVisibility="Auto">
                             <WrapPanel x:Name="DrawerAppsWrapPanel" Margin="16,10,16,10" />
                         </ScrollViewer>
                     </Grid>

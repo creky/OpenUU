@@ -4,9 +4,18 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.9-exp.3] - 2026-12-10
+## [v0.10.9-exp.4] - 2026-12-11
 
 ### English
+
+#### 📌 Fix Windows App-Bar Scrollbar & Resizable Drawer Snap-Back + Lift Android 32-App Limit (#39)
+- **Persistent `ScrollViewer` & Signature-Diffed Panel Updates on Windows (`MainWindow.xaml.cs`, `RemotePeerSession.cs`)**:
+  - Reused per-session quick-control cards (`ActiveSessionQuickCardRefs`) and their horizontal app `ScrollViewer` instances across background RTT/presence heartbeats (`SyncAllFromState`), updating link badges, open-window counts, and audio controls in place instead of recreating `ScrollViewer` every second — eliminating the bug where dragging the horizontal app scrollbar snapped back to the left edge or lost mouse capture.
+  - Added signature-gated / in-place updates for the LAN discovery strip, recent devices strip, Device Book cards, and multi-host app drawer, plus Base64-keyed composited icon caching in `RemotePeerSession`.
+- **Resizable Bottom App Drawer Height Persistence (`MainWindow.xaml`, `MainWindow.xaml.cs`)**:
+  - Wired `DragStarted`, `DragDelta`, `DragCompleted`, and `MouseDoubleClick` on `DrawerGridSplitter` (`PageDeviceList`) so dragging the bottom app-drawer splitter saves `DrawerContentRow.ActualHeight` back into `AppState.DrawerHeight` (with collapse snapping below `56px`, double-click reset to `215px`, `MinHeight="80"` top-grid protection, and suppression of periodic height overwrites while dragging).
+- **Full Installed Launcher App Discovery on Android Enhanced Multi-Window Host (`OpenUUPrivServer.kt`, `PrivDaemonClient.kt`)**:
+  - Removed the `.take(32)` truncation cap in `OpenUUPrivServer.enumerateAllUsersAppsJson()`, sorting open-window apps, priority apps, and user-installed apps (including Dual-App / Clone profiles) case-insensitively by display name so all launchable phone apps are listed, bumped `SERVER_VERSION` to `711` for automatic background daemon hot-upgrade, and aligned the loopback event frame limit to `16 MiB`.
 
 #### 🪟 Fix Windows Client Capsule Bar Drag Triggering Repeated Window Resizes on macOS Host
 - **Capsule Bar Event Isolation & Pure-Move Physical Positioning (`ProxyWindow.xaml`, `ProxyWindow.xaml.cs`)**:
@@ -30,6 +39,15 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Extracted exact per-frame logical dimensions (`reportedWidth / 2`, `reportedHeight / 2`) directly from the 23-byte OpenUU `VideoFrame` header across main workbench, pop-out, and PiP windows so pointer coordinates map accurately even when dynamic stream quality scales a 125%/150% DPI Host frame.
 
 ### 简体中文
+
+#### 📌 修复 Windows 应用栏滚动条与底部工作区抽屉自动弹回问题，并放开 Android 被控端 32 个应用数量上限 (#39)
+- **Windows 客户端 `ScrollViewer` 实例复用与按需增量刷新（`MainWindow.xaml.cs`, `RemotePeerSession.cs`）**：
+  - 按会话 ID 持久复用首页「当前并行操控中的设备」卡片及其横向应用列表 `ScrollViewer`（`ActiveSessionQuickCardRefs`），链路延迟（如 `13ms`）、打开窗口数与音频开关在后台心跳刷新时改为原地更新控件属性，仅当应用列表实际变化时才刷新应用按钮，彻底解决向右拖动应用栏滚动条约 1 秒后自动吸附弹回最左端及丢失鼠标拖拽捕获的问题。
+  - 同步为局域网发现条、最近设备条、设备列表卡片与底部并行工作区应用网格补充内容签名比对与原地更新，并在 `RemotePeerSession` 中按图标内容缓存合成 `ImageSource`，避免重复解码 PNG。
+- **设备列表底部「并行窗口工作区」分隔条高度实时写回与防覆盖（`MainWindow.xaml`, `MainWindow.xaml.cs`）**：
+  - 为 `DrawerGridSplitter` 绑定 `DragStarted` / `DragDelta` / `DragCompleted` / `MouseDoubleClick` 事件：拖拽期间禁止定时状态同步覆盖行高，松手后将抽屉实际高度写回 `AppState.DrawerHeight` 并持久化（向下拖至 `≤56px` 自动折叠收起、双击分隔条恢复默认 `215px`），同时为上方设备区增加 `MinHeight="80"` 防止分隔条被拖出可视区域。
+- **Android 增强多窗口被控端完整下发全部桌面可启动应用（`OpenUUPrivServer.kt`, `PrivDaemonClient.kt`）**：
+  - 移除 `OpenUUPrivServer.enumerateAllUsersAppsJson()` 中的 `.take(32)` 硬编码截断，按「已打开窗口应用 → 常用高频应用 → 用户安装应用 → 应用名称排序」完整下发手机内所有可启动桌面应用（含应用分身），同时将特权守护进程 `SERVER_VERSION` 升级至 `711` 以支持客户端更新后自动热重启旧守护进程，并将本地回环帧上限对齐至 `16 MiB`。
 
 #### 🪟 修复 Windows 控制 Mac 时拖动顶部胶囊条导致 Mac 窗口来回缩放的问题
 - **胶囊条事件树隔离与纯物理像素位移（`ProxyWindow.xaml`, `ProxyWindow.xaml.cs`）**：

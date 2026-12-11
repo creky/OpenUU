@@ -227,6 +227,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
     private readonly Dictionary<uint, WindowTopologyItem> _knownWindows = new();
     private readonly HashSet<uint> _locallyClosedWindows = new();
     private readonly Dictionary<string, ImageSource> _compositedIcons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> _compositedIconRawB64 = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _latestBadges = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _openedBundleIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<uint, string> _windowToBundleId = new();
@@ -468,8 +469,14 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                             RemoteApps.Clear();
                             foreach (var app in evt.Apps)
                             {
-                                var comp = IconCompositor.CompositeWithOpenUUBadge(app.IconPngB64);
-                                _compositedIcons[app.BundleId] = comp;
+                                if (!_compositedIconRawB64.TryGetValue(app.BundleId, out var prevB64) ||
+                                    !string.Equals(prevB64, app.IconPngB64, StringComparison.Ordinal) ||
+                                    !_compositedIcons.TryGetValue(app.BundleId, out var comp))
+                                {
+                                    comp = IconCompositor.CompositeWithOpenUUBadge(app.IconPngB64);
+                                    _compositedIcons[app.BundleId] = comp;
+                                    _compositedIconRawB64[app.BundleId] = app.IconPngB64;
+                                }
                                 app.DisplayIcon = comp;
                                 RemoteApps.Add(app);
                             }

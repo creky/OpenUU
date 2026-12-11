@@ -63,7 +63,7 @@ import kotlin.system.exitProcess
 object OpenUUPrivServer {
 
     const val PROTOCOL_MAGIC: Int = 0x4F555550 // "OUUP"
-    const val SERVER_VERSION: Int = 710
+    const val SERVER_VERSION: Int = 711
 
     // Desktop-calibrated Retina VirtualDisplay defaults:
     // 832x1536 px -> 416x768 pt desktop window (1:1 Retina, fits 13"/14" laptops & 1080p@125% displays unscaled).
@@ -1304,16 +1304,18 @@ object OpenUUPrivServer {
             }
         }
 
-        val sorted = discovered.sortedWith(
-            compareByDescending<ResolvedAppEntry> { it.pkg in priorityPkgs }
-                .thenByDescending { it.isUserApp }
-                .thenBy { it.pkg }
-                .thenBy { it.userId }
-        ).take(32)
-
         val openBundles = synchronized(windowsLock) {
             windowsById.values.map { it.bundleId }.toSet()
         }
+
+        val sorted = discovered.sortedWith(
+            compareByDescending<ResolvedAppEntry> { it.bundleId in openBundles }
+                .thenByDescending { it.pkg in priorityPkgs }
+                .thenByDescending { it.isUserApp }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName }
+                .thenBy { it.pkg }
+                .thenBy { it.userId }
+        )
 
         val out = JSONArray()
         val devLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android" }

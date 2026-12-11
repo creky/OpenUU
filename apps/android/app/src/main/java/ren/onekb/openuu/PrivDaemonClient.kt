@@ -387,7 +387,7 @@ class PrivDaemonClient(
             while (running.get()) {
                 val frameType = inp.readUnsignedByte()
                 val len = inp.readInt()
-                if (len < 0 || len > 8 * 1024 * 1024) break
+                if (len < 0 || len > 16 * 1024 * 1024) break
 
                 when (frameType) {
                     OpenUUPrivServer.TYPE_EVENT_JSON -> {
