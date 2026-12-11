@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OpenUU Window</title>
   <link id="dyn-favicon" rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.10.9-exp.2" />
+  <link rel="stylesheet" href="./styles.css?v=0.10.9-exp.3" />
 </head>
 <body class="popup-mode">
   <header class="popup-bar">
@@ -42,7 +42,7 @@
       moveImeProxyToPoint,
       createImeInputController,
       createRemoteKeyboardController,
-    } from "./keymap.js?v=0.10.9-exp.2";
+    } from "./keymap.js?v=0.10.9-exp.3";
 
     const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
     const params = new URLSearchParams(window.location.search);
@@ -108,6 +108,7 @@
     let rawIconB64 = "";
     let badgeText = "";
     let pendingMainFrame = null;
+    let pendingMainLogical = null;
     let pendingSubFrames = new Map();
     let rafHandle = 0;
     let lastPaintAt = 0;
@@ -130,19 +131,27 @@
       if (pendingMainFrame) {
         closeFrameIfClosable(pendingMainFrame);
         pendingMainFrame = null;
+        pendingMainLogical = null;
       }
-      for (const [, f] of pendingSubFrames.entries()) {
-        closeFrameIfClosable(f);
+      for (const [, entry] of pendingSubFrames.entries()) {
+        closeFrameIfClosable(entry?.frame || entry);
       }
       pendingSubFrames.clear();
     }
 
-    function paintSourceNow(targetWindowId, frameSource) {
+    function paintSourceNow(targetWindowId, frameSource, frameLogW = 0, frameLogH = 0) {
       if (!frameSource) return false;
       const fw = frameSource.displayWidth || frameSource.codedWidth || frameSource.width || 0;
       const fh = frameSource.displayHeight || frameSource.codedHeight || frameSource.height || 0;
       if (fw <= 0 || fh <= 0) return false;
       if (targetWindowId === windowId) {
+        if (frameLogW > 0 && frameLogH > 0) {
+          logicalWidth = frameLogW;
+          logicalHeight = frameLogH;
+          if (!didInitialFitSize) {
+            fitPopupToRemoteSize(frameLogW, frameLogH);
+          }
+        }
         if (canvas.width !== fw || canvas.height !== fh) {
           canvas.width = fw;
           canvas.height = fh;
@@ -153,6 +162,10 @@
       }
       const sub = subCanvases.get(targetWindowId);
       if (sub) {
+        if (frameLogW > 0 && frameLogH > 0) {
+          sub.w = frameLogW;
+          sub.h = frameLogH;
+        }
         if (sub.canvas.width !== fw || sub.canvas.height !== fh) {
           sub.canvas.width = fw;
           sub.canvas.height = fh;
@@ -167,18 +180,21 @@
       rafHandle = 0;
       if (pendingMainFrame) {
         const src = pendingMainFrame;
+        const log = pendingMainLogical;
         pendingMainFrame = null;
+        pendingMainLogical = null;
         try {
-          paintSourceNow(windowId, src);
+          paintSourceNow(windowId, src, log?.w || 0, log?.h || 0);
         } finally {
           closeFrameIfClosable(src);
         }
       }
       if (pendingSubFrames.size > 0) {
-        for (const [subId, src] of Array.from(pendingSubFrames.entries())) {
+        for (const [subId, item] of Array.from(pendingSubFrames.entries())) {
           pendingSubFrames.delete(subId);
+          const src = item?.frame || item;
           try {
-            paintSourceNow(subId, src);
+            paintSourceNow(subId, src, item?.logW || 0, item?.logH || 0);
           } finally {
             closeFrameIfClosable(src);
           }
@@ -261,22 +277,27 @@
     // and paints + closes it strictly inside THIS visible popup window's own requestAnimationFrame!
     // This guarantees Chromium's compositor always commits updated IOSurfaces even when the master
     // tab is occluded/backgrounded, without ever needing a window resize to trigger repaint.
-    window.__openuuSubmitFrame = (targetWindowId, ownedFrame) => {
+    window.__openuuSubmitFrame = (targetWindowId, ownedFrame, frameLogW = 0, frameLogH = 0) => {
       if (!ownedFrame) return false;
       if (document.visibilityState === "hidden") {
+        if (targetWindowId === windowId && frameLogW > 0 && frameLogH > 0) {
+          logicalWidth = frameLogW;
+          logicalHeight = frameLogH;
+        }
         closeFrameIfClosable(ownedFrame);
         return true;
       }
       if (targetWindowId === windowId) {
         if (pendingMainFrame) closeFrameIfClosable(pendingMainFrame);
         pendingMainFrame = ownedFrame;
+        pendingMainLogical = frameLogW > 0 && frameLogH > 0 ? { w: frameLogW, h: frameLogH } : null;
         scheduleRender();
         return true;
       }
       if (subCanvases.has(targetWindowId)) {
         const prev = pendingSubFrames.get(targetWindowId);
-        if (prev) closeFrameIfClosable(prev);
-        pendingSubFrames.set(targetWindowId, ownedFrame);
+        if (prev) closeFrameIfClosable(prev.frame || prev);
+        pendingSubFrames.set(targetWindowId, { frame: ownedFrame, logW: frameLogW, logH: frameLogH });
         scheduleRender();
         return true;
       }
@@ -285,8 +306,8 @@
     };
 
     // Synchronous direct draw (used for instant 0ms canvas snapshots and fallback when clone() unavailable)
-    window.__openuuDrawFrame = (targetWindowId, frameSource) => {
-      return paintSourceNow(targetWindowId, frameSource);
+    window.__openuuDrawFrame = (targetWindowId, frameSource, frameLogW = 0, frameLogH = 0) => {
+      return paintSourceNow(targetWindowId, frameSource, frameLogW, frameLogH);
     };
 
     function postToMaster(msg, transfer = []) {
@@ -330,7 +351,8 @@
     }
 
     function canvasCoords(ev, targetCanvas = canvas, w = logicalWidth, h = logicalHeight) {
-      const box = getContainedRect(targetCanvas);
+      const box =
+        targetCanvas === canvas ? getContainedRect(targetCanvas) : targetCanvas.getBoundingClientRect();
       if (box.width <= 0 || box.height <= 0) return { x: 0, y: 0 };
       const rx = Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width));
       const ry = Math.max(0, Math.min(1, (ev.clientY - box.top) / box.height));
@@ -530,11 +552,11 @@
       window.close();
     });
 
-    // Live + debounced resize sync -> Host ResizeWindowRequest (app windows only; never resize Full Desktop)
+    // Live + debounced resize sync -> Host ResizeWindowRequest (app windows only; never resize Full Desktop).
+    // Do NOT overwrite `logicalWidth` / `logicalHeight` optimistically here: maximized (`IsZoomed`) or fixed-size
+    // Windows windows ignore resize requests, and resizable windows report their exact new logical size in the very next VideoFrame header.
     function sendResizeToHost(width, height) {
       if (isFullDesktop || width < 120 || height < 80) return;
-      logicalWidth = width;
-      logicalHeight = height;
       lastResizeSentAt = performance.now();
       postToMaster({
         type: "popup_control",
@@ -640,10 +662,10 @@
         const bmp = msg.bitmap;
         try {
           if (msg.targetWindowId === windowId) {
-            paintSourceNow(windowId, bmp);
+            paintSourceNow(windowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0);
             postToMaster({ type: "popup_frame_ack", targetWindowId: windowId });
           } else {
-            paintSourceNow(msg.targetWindowId, bmp);
+            paintSourceNow(msg.targetWindowId, bmp, msg.logicalWidth || 0, msg.logicalHeight || 0);
           }
         } finally {
           bmp.close();

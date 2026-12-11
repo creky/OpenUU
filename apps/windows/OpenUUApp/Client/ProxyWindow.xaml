@@ -21,51 +21,56 @@
         <TaskbarItemInfo x:Name="WindowTaskbarInfo" />
     </Window.TaskbarItemInfo>
 
-    <Grid x:Name="InteractiveSurface"
+    <Grid x:Name="RootContainer"
           Background="#0C0E14"
-          Focusable="True"
-          InputMethod.IsInputMethodEnabled="True"
-          ClipToBounds="True">
+          ClipToBounds="True"
+          MouseLeave="OnRootMouseLeave">
 
-        <!-- Hardware/MediaFoundation Decoded Remote Video Frame -->
-        <Image x:Name="VideoImage"
-               Stretch="Fill"
-               RenderOptions.BitmapScalingMode="HighQuality"
-               IsHitTestVisible="False" />
+        <Grid x:Name="InteractiveSurface"
+              Background="Transparent"
+              Focusable="True"
+              InputMethod.IsInputMethodEnabled="True">
 
-        <!-- Placeholder shown briefly before first keyframe arrives -->
-        <StackPanel x:Name="ConnectingPlaceholder"
-                    VerticalAlignment="Center"
-                    HorizontalAlignment="Center"
-                    MaxWidth="440"
-                    Margin="24"
-                    IsHitTestVisible="False">
-            <TextBlock x:Name="SyncingText"
-                       Text="{DynamicResource L_proxy_syncing}"
-                       Foreground="#94A3B8"
-                       FontSize="13"
-                       HorizontalAlignment="Center" />
-            <StackPanel x:Name="HevcNoticePanel"
-                        Visibility="Collapsed"
-                        HorizontalAlignment="Center">
-                <TextBlock Text="{DynamicResource L_proxy_hevc_missing_title}"
-                           Foreground="#FBBF24"
-                           FontSize="14"
-                           FontWeight="SemiBold"
-                           TextAlignment="Center"
-                           TextWrapping="Wrap"
+            <!-- Hardware/MediaFoundation Decoded Remote Video Frame -->
+            <Image x:Name="VideoImage"
+                   Stretch="Fill"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   IsHitTestVisible="False" />
+
+            <!-- Placeholder shown briefly before first keyframe arrives -->
+            <StackPanel x:Name="ConnectingPlaceholder"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        MaxWidth="440"
+                        Margin="24"
+                        IsHitTestVisible="False">
+                <TextBlock x:Name="SyncingText"
+                           Text="{DynamicResource L_proxy_syncing}"
+                           Foreground="#94A3B8"
+                           FontSize="13"
                            HorizontalAlignment="Center" />
-                <TextBlock Text="{DynamicResource L_proxy_hevc_missing_hint}"
-                           Foreground="#CBD5E1"
-                           FontSize="12"
-                           Margin="0,8,0,0"
-                           TextAlignment="Center"
-                           TextWrapping="Wrap"
-                           HorizontalAlignment="Center" />
+                <StackPanel x:Name="HevcNoticePanel"
+                            Visibility="Collapsed"
+                            HorizontalAlignment="Center">
+                    <TextBlock Text="{DynamicResource L_proxy_hevc_missing_title}"
+                               Foreground="#FBBF24"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="{DynamicResource L_proxy_hevc_missing_hint}"
+                               Foreground="#CBD5E1"
+                               FontSize="12"
+                               Margin="0,8,0,0"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </Grid>
 
-        <!-- Translucent Top-Edge Hover Titlebar Capsule (drag to move, dock above window, close remote or local stream) -->
+        <!-- Translucent Top-Edge Hover Titlebar Capsule (sibling outside InteractiveSurface so drag/click never leaks into remote mouse injection) -->
         <Border x:Name="HoverTitlebarPill"
                 VerticalAlignment="Top"
                 HorizontalAlignment="Center"
@@ -78,7 +83,10 @@
                 BorderBrush="#38FFFFFF"
                 BorderThickness="1"
                 Visibility="Collapsed"
-                MouseLeftButtonDown="HoverTitlebarPill_MouseLeftButtonDown">
+                MouseLeftButtonDown="HoverTitlebarPill_MouseLeftButtonDown"
+                MouseMove="HoverTitlebarPill_MouseMove"
+                MouseLeftButtonUp="HoverTitlebarPill_MouseLeftButtonUp"
+                LostMouseCapture="HoverTitlebarPill_LostMouseCapture">
             <Grid Margin="8,0,8,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />

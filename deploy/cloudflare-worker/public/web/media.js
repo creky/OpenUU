@@ -232,7 +232,7 @@ export class WindowVideoDecoder {
     this.stalledChunksSinceOutput = 0;
     this.stalledSinceAt = 0;
 
-    // Lightweight live telemetry
+    // Lightweight live telemetry + exact per-frame logical size from 23-byte OpenUU VideoFrame header
     this.fpsCount = 0;
     this.bytesInWindow = 0;
     this.lastStatAt = performance.now();
@@ -240,6 +240,9 @@ export class WindowVideoDecoder {
     this.bitrateMbps = 0;
     this.width = 0;
     this.height = 0;
+    this.logicalWidth = 0;
+    this.logicalHeight = 0;
+    this.pendingLogicalByTs = new Map();
     this.codecName = "H.264";
   }
 
@@ -254,6 +257,12 @@ export class WindowVideoDecoder {
         }
         this.width = frame.displayWidth || frame.codedWidth || this.width;
         this.height = frame.displayHeight || frame.codedHeight || this.height;
+        const matched = this.pendingLogicalByTs.get(frame.timestamp);
+        if (matched) {
+          this.pendingLogicalByTs.delete(frame.timestamp);
+          this.logicalWidth = matched.logW;
+          this.logicalHeight = matched.logH;
+        }
         this.fpsCount += 1;
         this.lastOutputAt = performance.now();
         this.stalledChunksSinceOutput = 0;
@@ -261,6 +270,8 @@ export class WindowVideoDecoder {
         this.onFrame(this.windowId, frame, {
           width: this.width,
           height: this.height,
+          logicalWidth: this.logicalWidth,
+          logicalHeight: this.logicalHeight,
           codecName: this.codecName,
           fps: this.fps,
           bitrateMbps: this.bitrateMbps,
@@ -298,12 +309,27 @@ export class WindowVideoDecoder {
     this.waitingForKey = true;
     this.stalledChunksSinceOutput = 0;
     this.stalledSinceAt = 0;
+    this.pendingLogicalByTs.clear();
     this.lastKeyframeReqAt = performance.now();
     if (this.onNeedKeyframe) this.onNeedKeyframe(this.windowId);
   }
 
   decodePacket(codec, flags, timestampUs, width, height, payloadBytes) {
     if (this.closed || !payloadBytes || payloadBytes.length === 0) return;
+
+    // OpenUU wire convention across all Hosts (Windows, macOS, Linux, Android):
+    // VideoFrame header carries `reportedWidth = round(logicalWidth * 2) & ~1`.
+    if (width > 0 && height > 0) {
+      const logW = width / 2;
+      const logH = height / 2;
+      this.logicalWidth = logW;
+      this.logicalHeight = logH;
+      if (this.pendingLogicalByTs.size >= 96) {
+        const oldestKey = this.pendingLogicalByTs.keys().next().value;
+        this.pendingLogicalByTs.delete(oldestKey);
+      }
+      this.pendingLogicalByTs.set(timestampUs, { logW, logH });
+    }
 
     const now = performance.now();
     this.bytesInWindow += payloadBytes.length;

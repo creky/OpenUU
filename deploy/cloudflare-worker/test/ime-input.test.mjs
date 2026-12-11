@@ -9,6 +9,7 @@ import {
   createImeInputController,
   createRemoteKeyboardController,
 } from "../public/web/keymap.js";
+import { WindowVideoDecoder } from "../public/web/media.js";
 
 function createFakeTextarea() {
   const listeners = new Map();
@@ -355,4 +356,60 @@ test("helpers: moveImeProxyToPoint clamps inside viewport and isSelectNavigation
   assert.equal(isSelectNavigationKey({ code: "ArrowDown", key: "ArrowDown" }), true);
   assert.equal(isSelectNavigationKey({ code: "KeyA", key: "a" }), false);
   assert.equal(isSelectNavigationKey({ code: "ArrowDown", key: "ArrowDown", ctrlKey: true }), false);
+});
+
+test("WindowVideoDecoder: extracts exact Windows 125%/150% DPI logical dimensions from 23-byte VideoFrame header on frame 1", () => {
+  const origVideoDecoder = globalThis.VideoDecoder;
+  const origEncodedVideoChunk = globalThis.EncodedVideoChunk;
+  try {
+    globalThis.EncodedVideoChunk = class {
+      constructor(init) {
+        Object.assign(this, init);
+      }
+    };
+    globalThis.VideoDecoder = class {
+      constructor({ output }) {
+        this._output = output;
+        this.state = "unconfigured";
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode(chunk) {
+        // Simulate 1080p physical frame on a 125% DPI Windows PC (logical 1536x864 -> reported 3072x1728)
+        this._output({
+          timestamp: chunk.timestamp,
+          displayWidth: 1920,
+          displayHeight: 1080,
+          close() {},
+        });
+      }
+      close() {
+        this.state = "closed";
+      }
+    };
+
+    const received = [];
+    const dec = new WindowVideoDecoder(1001, (wid, frame, meta) => {
+      received.push({ wid, meta });
+      frame.close();
+    });
+
+    // Minimal Annex-B H.264 IDR packet (SPS + PPS + IDR slice)
+    const fakeAnnexB = new Uint8Array([
+      0, 0, 0, 1, 0x67, 0x64, 0x00, 0x2a, 0xac,
+      0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+      0, 0, 0, 1, 0x65, 0x88, 0x84,
+    ]);
+    dec.decodePacket(1, 0x01, 12345, 3072, 1728, fakeAnnexB);
+
+    assert.equal(received.length, 1);
+    assert.equal(received[0].meta.width, 1920);
+    assert.equal(received[0].meta.height, 1080);
+    assert.equal(received[0].meta.logicalWidth, 1536);
+    assert.equal(received[0].meta.logicalHeight, 864);
+  } finally {
+    globalThis.VideoDecoder = origVideoDecoder;
+    globalThis.EncodedVideoChunk = origEncodedVideoChunk;
+  }
 });

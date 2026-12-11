@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.10.9-exp.2";
+import { detectLang, setLang, t } from "./i18n.js?v=0.10.9-exp.3";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,18 +14,18 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.10.9-exp.2";
+} from "./keymap.js?v=0.10.9-exp.3";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.10.9-exp.2";
+} from "./media.js?v=0.10.9-exp.3";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.10.9-exp.2";
+} from "./transport.js?v=0.10.9-exp.3";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -35,8 +35,14 @@ const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
 const RECENT_STORAGE_KEY = "openuu_web_recent_v1";
 const NET_CFG_STORAGE_KEY = "openuu_web_netcfg_v1";
 
+const HAS_FINE_MOUSE = Boolean(
+  window.matchMedia?.("(any-pointer: fine) and (hover: hover)")?.matches
+);
 const IS_TOUCH_CAPABLE =
   Boolean(window.matchMedia?.("(pointer: coarse)")?.matches) || (navigator.maxTouchPoints || 0) > 0;
+// Pure mobile / touch-only devices (exclude desktop PCs & Windows touchscreen laptops that also have a fine mouse pointer,
+// so connecting from a Windows laptop with touch/pen drivers never sends `mobile_viewport` to resize remote Windows apps!).
+const IS_MOBILE_TOUCH_DEVICE = IS_TOUCH_CAPABLE && !HAS_FINE_MOUSE;
 
 const state = {
   lang: detectLang(),
@@ -46,12 +52,13 @@ const state = {
   remoteOs: "macos",
   remoteName: "",
   hevcSupported: false,
-  touchFitMode: IS_TOUCH_CAPABLE,
+  touchFitMode: IS_MOBILE_TOUCH_DEVICE,
   windowLayoutAdaptive: (() => {
+    if (!IS_MOBILE_TOUCH_DEVICE) return false;
     const saved = localStorage.getItem("openuu_web_snug_layout");
     if (saved === "1") return true;
     if (saved === "0") return false;
-    return IS_TOUCH_CAPABLE;
+    return true;
   })(),
   snugDensityPct: Number(localStorage.getItem("openuu_web_snug_density")) || 100,
   stableTouchCanvas: { portrait: null, landscape: null },
@@ -458,14 +465,14 @@ function renderTouchFitButton() {
   const isAndroidHost = String(state.remoteOs || "").toLowerCase() === "android";
   const isFullDesktop = state.activeWindowId === FULL_DESKTOP_WINDOW_ID;
   if (el.btnTouchFit) {
-    el.btnTouchFit.hidden = !IS_TOUCH_CAPABLE || isAndroidHost;
+    el.btnTouchFit.hidden = !IS_MOBILE_TOUCH_DEVICE || isAndroidHost;
     const active = state.touchFitMode && !isAndroidHost;
     el.touchFitLabel.textContent = t(active ? "touchFitOn" : "touchFitOff", state.lang);
     el.btnTouchFit.title = el.touchFitLabel.textContent;
     el.btnTouchFit.classList.toggle("is-on", active);
   }
   if (el.btnLayoutFit) {
-    el.btnLayoutFit.hidden = !IS_TOUCH_CAPABLE || isAndroidHost;
+    el.btnLayoutFit.hidden = !IS_MOBILE_TOUCH_DEVICE || isAndroidHost;
     el.btnLayoutFit.disabled = isFullDesktop;
     const layoutOn = Boolean(state.windowLayoutAdaptive && !isAndroidHost && !isFullDesktop);
     el.layoutFitLabel.textContent = t(layoutOn ? "layoutFitOn" : "layoutFitOff", state.lang);
@@ -479,7 +486,7 @@ function renderTouchFitButton() {
 }
 
 function syncMobileViewportToHost(force = false) {
-  if (!state.client || !IS_TOUCH_CAPABLE) return;
+  if (!state.client || !IS_MOBILE_TOUCH_DEVICE) return;
   const isAndroidHost = String(state.remoteOs || "").toLowerCase() === "android";
   if (isAndroidHost) return;
 
@@ -800,20 +807,35 @@ function focusDetachedWindow(windowId) {
   return false;
 }
 
+function resolveWindowLogicalSize(windowId, fallbackW = 1280, fallbackH = 800) {
+  const info = state.windows.get(windowId);
+  const dec = state.decoders.get(windowId);
+  const w = info?.frameLogicalWidth || dec?.logicalWidth || info?.width || fallbackW;
+  const h = info?.frameLogicalHeight || dec?.logicalHeight || info?.height || fallbackH;
+  return { w, h };
+}
+
 function handleDecodedVideoFrame(windowId, frame, meta) {
+  const frameLogW = meta.logicalWidth > 0 ? meta.logicalWidth : 0;
+  const frameLogH = meta.logicalHeight > 0 ? meta.logicalHeight : 0;
   let winInfo = state.windows.get(windowId);
 
-  // Auto-register any incoming primary video window if WindowTopology hasn't arrived yet
-  if (!winInfo && !state.openMainWindows.has(windowId)) {
+  // Auto-register any incoming primary video window EVEN IF `start_session_resp` already added `windowId`
+  // to `state.openMainWindows` before `WindowTopologyUpdate` arrived! Use the exact per-frame logical size
+  // (`reportedWidth / 2`) from the 23-byte VideoFrame header — NEVER divide Host pixels by local `devicePixelRatio`!
+  if (!winInfo) {
     const isDesktop = windowId === FULL_DESKTOP_WINDOW_ID;
+    const wasListed = state.openMainWindows.has(windowId);
     winInfo = {
       window_id: windowId,
       parent_window_id: 0,
       kind: 0,
       rel_x: 0,
       rel_y: 0,
-      width: meta.width / (window.devicePixelRatio || 1),
-      height: meta.height / (window.devicePixelRatio || 1),
+      width: frameLogW || meta.width / 2 || 1280,
+      height: frameLogH || meta.height / 2 || 800,
+      frameLogicalWidth: frameLogW,
+      frameLogicalHeight: frameLogH,
       title: isDesktop ? t("entireDesktop", state.lang) : `Window #${windowId}`,
       icon_png_b64: "",
       bundle_id: isDesktop ? FULL_DESKTOP_BUNDLE_ID : "",
@@ -823,11 +845,30 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
     if (isDesktop) {
       registerWindowBundle(windowId, FULL_DESKTOP_BUNDLE_ID);
     }
-    if (!resolvePendingSelect(windowId) && !state.activeWindowId) {
+    if (!wasListed && !resolvePendingSelect(windowId) && !state.activeWindowId) {
       selectActiveWindow(windowId);
     } else {
       renderWindowTabs();
       renderAppsSidebar();
+    }
+  } else if (frameLogW > 0 && frameLogH > 0) {
+    const changed =
+      !winInfo.frameLogicalWidth ||
+      Math.abs((winInfo.width || 0) - frameLogW) > 0.5 ||
+      Math.abs((winInfo.height || 0) - frameLogH) > 0.5;
+    winInfo.frameLogicalWidth = frameLogW;
+    winInfo.frameLogicalHeight = frameLogH;
+    winInfo.width = frameLogW;
+    winInfo.height = frameLogH;
+    if (changed) {
+      const overlay = isFloatingOverlay(winInfo);
+      const pid = overlay && winInfo.parent_window_id ? winInfo.parent_window_id : windowId;
+      if (pid === state.activeWindowId && !isWindowDetached(pid)) {
+        layoutStageSubwindows();
+      }
+      if (state.popups.has(pid)) {
+        sendPopupMeta(pid);
+      }
     }
   }
 
@@ -888,7 +929,7 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
           let cloned = null;
           try {
             cloned = frame.clone();
-            drawnDirectly = Boolean(submitFrameFn(windowId, cloned));
+            drawnDirectly = Boolean(submitFrameFn(windowId, cloned, frameLogW, frameLogH));
             cloned = null; // Ownership transferred to popup (it closes on draw or drop)
           } catch (e) {
             if (cloned) {
@@ -902,7 +943,7 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
         }
         if (!drawnDirectly && directDrawFn) {
           try {
-            drawnDirectly = Boolean(directDrawFn(windowId, frame));
+            drawnDirectly = Boolean(directDrawFn(windowId, frame, frameLogW, frameLogH));
           } catch (e) {
             console.warn("[OpenUU Popup] direct draw failed, falling back to ImageBitmap:", e);
             drawnDirectly = false;
@@ -925,7 +966,13 @@ function handleDecodedVideoFrame(windowId, frame, meta) {
               .then((bitmap) => {
                 if (popup.win && !popup.win.closed) {
                   popup.win.postMessage(
-                    { type: "frame", targetWindowId: windowId, bitmap },
+                    {
+                      type: "frame",
+                      targetWindowId: windowId,
+                      bitmap,
+                      logicalWidth: frameLogW,
+                      logicalHeight: frameLogH,
+                    },
                     window.location.origin,
                     [bitmap]
                   );
@@ -987,10 +1034,10 @@ function fitStageCanvas() {
   const cw = el.stageCanvas.width;
   const ch = el.stageCanvas.height;
   if (!cw || !ch) return;
-  const pad = state.windowLayoutAdaptive && IS_TOUCH_CAPABLE ? 0 : 20;
+  const pad = state.windowLayoutAdaptive && IS_MOBILE_TOUCH_DEVICE ? 0 : 20;
   const vw = Math.max(200, el.viewportWrap.clientWidth - pad);
   const vh = Math.max(150, el.viewportWrap.clientHeight - pad);
-  const maxScale = state.windowLayoutAdaptive && IS_TOUCH_CAPABLE ? 4 : 1;
+  const maxScale = state.windowLayoutAdaptive && IS_MOBILE_TOUCH_DEVICE ? 4 : 1;
   const scale = Math.min(vw / cw, vh / ch, maxScale);
   el.stageCanvas.style.width = `${Math.round(cw * scale)}px`;
   el.stageCanvas.style.height = `${Math.round(ch * scale)}px`;
@@ -1000,10 +1047,8 @@ function fitStageCanvas() {
 
 function layoutStageSubwindows() {
   const activeId = state.activeWindowId;
-  const mainWin = state.windows.get(activeId);
   const rect = el.stageCanvas.getBoundingClientRect();
-  const logicalW = mainWin?.width || el.stageCanvas.width || 1280;
-  const logicalH = mainWin?.height || el.stageCanvas.height || 800;
+  const { w: logicalW, h: logicalH } = resolveWindowLogicalSize(activeId);
   const scaleX = logicalW > 0 ? rect.width / logicalW : 1;
   const scaleY = logicalH > 0 ? rect.height / logicalH : 1;
 
@@ -1018,10 +1063,16 @@ function layoutStageSubwindows() {
         el.stageSublayer.appendChild(sc);
         entry = { canvas: sc, ctx: sc.getContext("2d"), w: w.width || 200, h: w.height || 200 };
         state.stageSubCanvases.set(w.window_id, entry);
-        bindStagePointerInput(sc, () => w.window_id, () => ({ w: entry.w, h: entry.h }));
+        bindStagePointerInput(
+          sc,
+          () => w.window_id,
+          () => resolveWindowLogicalSize(w.window_id, entry.w, entry.h),
+          el.stageIme,
+          false
+        );
       }
-      entry.w = w.width || entry.w;
-      entry.h = w.height || entry.h;
+      entry.w = w.frameLogicalWidth || w.width || entry.w;
+      entry.h = w.frameLogicalHeight || w.height || entry.h;
       const swW = Math.round(entry.w * scaleX);
       const swH = Math.round(entry.h * scaleY);
       const left = Math.max(0, Math.min(rect.width - swW, Math.round(w.rel_x * scaleX)));
@@ -1190,13 +1241,14 @@ function sendPopupMeta(windowId) {
   if (!popup || !popup.win || popup.win.closed || !popup.ready) return;
 
   const badge = info?.bundle_id ? state.appBadges.get(info.bundle_id) || "" : "";
-  const hasExactSize = Boolean(info && info.width > 0 && info.height > 0);
+  const { w: logW, h: logH } = resolveWindowLogicalSize(windowId, 0, 0);
+  const hasExactSize = Boolean(logW > 0 && logH > 0);
   popup.win.postMessage(
     {
       type: "meta",
       title: info?.title || `Window #${windowId}`,
-      logicalWidth: info?.width || 1280,
-      logicalHeight: info?.height || 800,
+      logicalWidth: logW || 1280,
+      logicalHeight: logH || 800,
       hasExactSize,
       iconB64: resolveWindowIconB64(windowId),
       badgeText: badge,
@@ -1284,10 +1336,7 @@ async function openDocumentPip(windowId) {
     bindStagePointerInput(
       canvas,
       () => windowId,
-      () => {
-        const cur = state.windows.get(windowId);
-        return { w: cur?.width || canvas.width || 640, h: cur?.height || canvas.height || 480 };
-      },
+      () => resolveWindowLogicalSize(windowId, 640, 480),
       pipIme
     );
 
@@ -1470,7 +1519,8 @@ window.addEventListener("message", async (ev) => {
         typeof popup.win.__openuuDrawFrame === "function"
       ) {
         try {
-          popup.win.__openuuDrawFrame(wid, snap);
+          const { w: snapLogW, h: snapLogH } = resolveWindowLogicalSize(wid, 0, 0);
+          popup.win.__openuuDrawFrame(wid, snap, snapLogW, snapLogH);
           popup.initialSnapshot = null;
         } catch {}
       }
@@ -1935,6 +1985,12 @@ function handleControlEvent(evt) {
         seen.add(w.window_id);
         const prev = state.windows.get(w.window_id);
         const merged = { ...(prev || {}), ...w };
+        // Preserve the frame-locked logical dimensions of the currently painted VideoFrame if one has already
+        // been decoded (`reportedWidth / 2`), so asynchronous topology polls never desync click coordinates mid-resize.
+        if (prev?.frameLogicalWidth > 0 && prev?.frameLogicalHeight > 0) {
+          merged.width = prev.frameLogicalWidth;
+          merged.height = prev.frameLogicalHeight;
+        }
         if (w.window_id === FULL_DESKTOP_WINDOW_ID) {
           merged.bundle_id = FULL_DESKTOP_BUNDLE_ID;
         }
@@ -2081,17 +2137,18 @@ function handleControlEvent(evt) {
 // In-Page Stage Input (Mouse, Scroll, Keyboard, IME, Drag-Drop)
 // ============================================================================
 
-function getCanvasPoint(ev, targetCanvas, logicalW, logicalH) {
+function getCanvasPoint(ev, targetCanvas, logicalW, logicalH, useContain = true) {
   const rect = targetCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
   let drawLeft = rect.left;
   let drawTop = rect.top;
   let drawW = rect.width;
   let drawH = rect.height;
-  // Respect `object-fit: contain` letterboxing (e.g. in Document PiP)
+  // Respect `object-fit: contain` letterboxing on `.remote-canvas` (main stage & Document PiP);
+  // `.subwindow-canvas` popovers stretch 1:1 to `rect.width x rect.height` (`useContain === false`).
   const cw = targetCanvas.width;
   const ch = targetCanvas.height;
-  if (cw > 0 && ch > 0) {
+  if (useContain && cw > 0 && ch > 0) {
     const scale = Math.min(rect.width / cw, rect.height / ch);
     drawW = cw * scale;
     drawH = ch * scale;
@@ -2103,7 +2160,14 @@ function getCanvasPoint(ev, targetCanvas, logicalW, logicalH) {
   return { x: rx * logicalW, y: ry * logicalH };
 }
 
-function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.stageIme) {
+function bindStagePointerInput(
+  canvasEl,
+  getWinId,
+  getSize,
+  focusTarget = el.stageIme,
+  useContain = true
+) {
+  const mapPoint = (e, w, h) => getCanvasPoint(e, canvasEl, w, h, useContain);
   canvasEl.style.touchAction = "none";
   canvasEl.addEventListener("contextmenu", (e) => e.preventDefault());
 
@@ -2245,7 +2309,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
       touchModeActive = "pending";
       touchScrollSamples = [];
       const { w, h } = getSize();
-      touchScrollAnchor = getCanvasPoint(e, canvasEl, w, h);
+      touchScrollAnchor = mapPoint(e, w, h);
 
       clearTouchLongPress();
       touchLongPressTimer = setTimeout(() => {
@@ -2273,7 +2337,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
       focusTarget?.focus({ preventScroll: true });
     }
     const { w, h } = getSize();
-    const pt = getCanvasPoint(e, canvasEl, w, h);
+    const pt = mapPoint(e, w, h);
     const btn = e.button === 2 ? 1 : e.button === 1 ? 2 : 0;
     state.isDragging = true;
     state.dragButton = btn;
@@ -2336,7 +2400,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
 
       if (touchModeActive === "long_armed" && dist > 6) {
         touchModeActive = "drag";
-        const pt = getCanvasPoint(e, canvasEl, w, h);
+        const pt = mapPoint(e, w, h);
         state.client.sendControl({
           type: "mouse",
           window_id: wid,
@@ -2383,7 +2447,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
       }
 
       if (touchModeActive === "drag") {
-        const pt = getCanvasPoint(e, canvasEl, w, h);
+        const pt = mapPoint(e, w, h);
         state.client.sendControl({
           type: "mouse",
           window_id: wid,
@@ -2399,7 +2463,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
     }
 
     const { w, h } = getSize();
-    const pt = getCanvasPoint(e, canvasEl, w, h);
+    const pt = mapPoint(e, w, h);
     state.client.sendControl({
       type: "mouse",
       window_id: wid,
@@ -2423,7 +2487,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
       if (!wid || !state.client) return;
 
       const { w, h } = getSize();
-      const pt = getCanvasPoint(e, canvasEl, w, h);
+      const pt = mapPoint(e, w, h);
       if (prevMode === "scroll") {
         state.client.sendControl({
           type: "scroll",
@@ -2487,7 +2551,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
     const wid = getWinId();
     if (!wid || !state.client) return;
     const { w, h } = getSize();
-    const pt = getCanvasPoint(e, canvasEl, w, h);
+    const pt = mapPoint(e, w, h);
     const btn = e.button === 2 ? 1 : e.button === 1 ? 2 : state.dragButton;
     state.client.sendControl({
       type: "mouse",
@@ -2530,13 +2594,7 @@ function bindStagePointerInput(canvasEl, getWinId, getSize, focusTarget = el.sta
 bindStagePointerInput(
   el.stageCanvas,
   () => state.activeWindowId,
-  () => {
-    const info = state.windows.get(state.activeWindowId);
-    return {
-      w: info?.width || el.stageCanvas.width || 1280,
-      h: info?.height || el.stageCanvas.height || 800,
-    };
-  }
+  () => resolveWindowLogicalSize(state.activeWindowId)
 );
 
 // Keyboard + IME on main workbench
@@ -2764,13 +2822,8 @@ el.viewportWrap.addEventListener("drop", async (e) => {
   e.preventDefault();
   el.stageDropOverlay.hidden = true;
   if (!state.client || !state.activeWindowId) return;
-  const info = state.windows.get(state.activeWindowId);
-  const pt = getCanvasPoint(
-    e,
-    el.stageCanvas,
-    info?.width || el.stageCanvas.width || 1280,
-    info?.height || el.stageCanvas.height || 800
-  );
+  const { w: dropLogW, h: dropLogH } = resolveWindowLogicalSize(state.activeWindowId);
+  const pt = getCanvasPoint(e, el.stageCanvas, dropLogW, dropLogH, true);
   const files = Array.from(e.dataTransfer?.files || []);
   for (const f of files) {
     try {
@@ -2784,6 +2837,9 @@ el.viewportWrap.addEventListener("drop", async (e) => {
 });
 
 window.addEventListener("resize", () => fitStageCanvas());
+if (typeof ResizeObserver === "function" && el.viewportWrap) {
+  new ResizeObserver(() => fitStageCanvas()).observe(el.viewportWrap);
+}
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     if (state.client && state.activeWindowId && !isWindowDetached(state.activeWindowId)) {
