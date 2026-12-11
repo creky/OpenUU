@@ -995,16 +995,19 @@ impl SessionWindowController {
                 }
             });
         }
+        overlay.add_controller(key_ctrl);
+
+        let focus_ctrl = gtk4::EventControllerFocus::new();
         {
             let br = self.session.bridge().clone();
-            key_ctrl.connect_leave(move |_| {
+            focus_ctrl.connect_leave(move |_| {
                 let drained: Vec<(u32, u32)> = active_keys.borrow_mut().drain().map(|(_, v)| v).collect();
                 for (cg, down_mods) in drained {
                     let _ = br.send_key_event(main_window_id, cg, false, false, down_mods);
                 }
             });
         }
-        overlay.add_controller(key_ctrl);
+        overlay.add_controller(focus_ctrl);
 
         // 5. File Drag-and-Drop (`DropTarget` -> `openuu_send_file_blob`)
         let drop_target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
