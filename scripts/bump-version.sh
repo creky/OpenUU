@@ -166,7 +166,11 @@ if not pre_tag:
         (r'releases/download/v[0-9]+\.[0-9]+\.[0-9]+/OpenUU-v[0-9]+\.[0-9]+\.[0-9]+-', f'releases/download/v{ver}/OpenUU-v{ver}-'),
         (r'/v1/r2/v[0-9]+\.[0-9]+\.[0-9]+/OpenUU-v[0-9]+\.[0-9]+\.[0-9]+-HarmonyOS-', f'/v1/r2/v{ver}/OpenUU-v{ver}-HarmonyOS-'),
         (r'download="OpenUU-v[0-9]+\.[0-9]+\.[0-9]+-HarmonyOS-', f'download="OpenUU-v{ver}-HarmonyOS-'),
-        (r'(<code>)v[0-9]+\.[0-9]+\.[0-9]+( · arm64 · 25 MB</code>)', rf'\g<1>v{ver}\2'),
+        (r'(<code>)v[0-9]+\.[0-9]+\.[0-9]+( · arm64 · [0-9]+ MB</code>)', rf'\g<1>v{ver}\2'),
+    ])
+    replace_in("deploy/cloudflare-worker/public/i18n.js", [
+        (r'v[0-9]+\.[0-9]+\.[0-9]+/OpenUU-v[0-9]+\.[0-9]+\.[0-9]+-HarmonyOS-', f'v{ver}/OpenUU-v{ver}-HarmonyOS-'),
+        (r'OpenUU-v[0-9]+\.[0-9]+\.[0-9]+-HarmonyOS-', f'OpenUU-v{ver}-HarmonyOS-'),
     ])
     replace_in("deploy/cloudflare-worker/public/app.js", [
         (r'Fallback to v[0-9]+\.[0-9]+\.[0-9]+ built-in URLs', f'Fallback to v{ver} built-in URLs'),
