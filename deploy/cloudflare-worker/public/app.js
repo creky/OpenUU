@@ -1,6 +1,7 @@
 (() => {
   const t = (key, vars) => (window.OpenUUI18n ? window.OpenUUI18n.t(key, vars) : key);
   const getSelfHostPrompt = () => t("self_host_prompt");
+  const getHmSignPrompt = () => t("hm_sign_prompt");
 
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
   // Must match the ≤640px breakpoint in styles.css that swaps the live demo for a static image.
@@ -1141,9 +1142,11 @@
   }
 
   // 7. Copy helper (language-aware)
-  function bindCopy(id, getText, normalKey) {
+  function bindCopy(id, getText, normalKey, copiedKey = "faq.copied") {
     const btn = document.getElementById(id);
     if (!btn) return;
+    // Buttons with icons keep them and only swap the [data-copy-label] text.
+    const label = btn.querySelector("[data-copy-label]") || btn;
     let resetTimer = null;
     btn.addEventListener("click", async () => {
       const txt = getText();
@@ -1159,10 +1162,12 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      btn.textContent = t("faq.copied");
+      label.textContent = t(copiedKey);
+      btn.classList.add("is-copied");
       if (resetTimer) clearTimeout(resetTimer);
       resetTimer = setTimeout(() => {
-        btn.textContent = t(normalKey);
+        label.textContent = t(normalKey);
+        btn.classList.remove("is-copied");
         resetTimer = null;
       }, 2000);
     });
@@ -1172,8 +1177,10 @@
     if (window.OpenUUI18n) window.OpenUUI18n.init();
 
     const promptEl = document.getElementById("ai-prompt-box");
+    const hmPromptEl = document.getElementById("hm-prompt-box");
     const syncPrompt = () => {
       if (promptEl) promptEl.textContent = getSelfHostPrompt();
+      if (hmPromptEl) hmPromptEl.textContent = getHmSignPrompt();
     };
     syncPrompt();
 
@@ -1188,6 +1195,7 @@
 
     bindCopy("copy-xattr", () => "xattr -cr /Applications/OpenUU.app", "faq.copy_cmd");
     bindCopy("copy-prompt", () => getSelfHostPrompt(), "faq.copy_prompt");
+    bindCopy("copy-hm-prompt", () => getHmSignPrompt(), "hm.o3_ai_btn", "hm.o3_ai_copied");
 
     window.addEventListener("openuu:langchange", () => {
       syncPrompt();

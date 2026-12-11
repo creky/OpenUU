@@ -34,7 +34,7 @@
   <meta property="og:image" content="https://openuu.1kb.ren/assets/single-window-mode.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="stylesheet" href="/styles.css?v=20261211-1" />
+  <link rel="stylesheet" href="/styles.css?v=20261211-2" />
 </head>
 <body>
   <!-- ========================================================================
@@ -1315,7 +1315,7 @@
                 title="已在手机上浏览？点二维码直接打开公测页"
               >
                 <img
-                  src="/assets/harmonyos-beta-qr.png?v=20261211-1"
+                  src="/assets/harmonyos-beta-qr.png?v=20261211-2"
                   width="600"
                   height="600"
                   alt="OpenUU 鸿蒙版华为应用市场公测二维码"
@@ -1345,6 +1345,17 @@
                   <span data-i18n="hm.o3_btn">下载未签名 .hap</span>
                 </a>
                 <span class="hm-meta"><code>v0.11.0 · arm64 · 25 MB</code></span>
+                <div class="hm-ai">
+                  <button type="button" class="hm-ai-copy" id="copy-hm-prompt">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/><path d="M14.5 11.5v5M12 14h5"/></svg>
+                    <span data-copy-label data-i18n="hm.o3_ai_btn">复制 AI 自签 Prompt</span>
+                  </button>
+                  <p class="hm-ai-hint" data-i18n="hm.o3_ai_hint">粘贴给 Claude Code / Cursor / Antigravity / Trae，让 AI 自动帮你在鸿蒙设备完成自签名安装</p>
+                  <details class="hm-ai-peek">
+                    <summary data-i18n="hm.o3_ai_peek">查看 Prompt 内容</summary>
+                    <pre class="prompt-drawer hm-ai-pre" id="hm-prompt-box"></pre>
+                  </details>
+                </div>
               </div>
             </li>
           </ol>
@@ -1549,7 +1560,7 @@
     </div>
   </footer>
 
-  <script src="/i18n.js?v=20261211-1" defer></script>
-  <script src="/app.js?v=20261211-1" defer></script>
+  <script src="/i18n.js?v=20261211-2" defer></script>
+  <script src="/app.js?v=20261211-2" defer></script>
 </body>
 </html>
