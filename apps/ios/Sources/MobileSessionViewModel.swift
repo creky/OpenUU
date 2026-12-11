@@ -1526,6 +1526,16 @@ final class MobileSessionViewModel: ObservableObject {
         }
     }
 
+    func sendKeyEvent(keyCode: UInt32, isDown: Bool, isRepeat: Bool = false, explicitModifiers: UInt32? = nil) {
+        let winID = activeWindowIDBox.value
+        guard winID != 0 else { return }
+        let mods = explicitModifiers ?? stickyModifiers
+        bridge.sendKey(windowID: winID, keyCode: keyCode, isDown: isDown, isRepeat: isRepeat, modifiers: mods)
+        if !isDown && explicitModifiers == nil && stickyModifiers != 0 {
+            stickyModifiers = 0
+        }
+    }
+
     func sendTextCommit(_ text: String) {
         let winID = activeWindowIDBox.value
         guard winID != 0, !text.isEmpty else { return }

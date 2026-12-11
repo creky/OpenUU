@@ -2054,6 +2054,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
+    fun sendKeyEvent(keyCode: Int, isDown: Boolean, isRepeat: Boolean = false, explicitModifiers: Int? = null) {
+        val winId = activeWindowIdAtomic
+        if (runtimeHandle == 0L || winId == 0) return
+        val mods = explicitModifiers ?: _stickyModifiers.value
+        OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, keyCode, isDown, isRepeat, mods)
+        if (!isDown && explicitModifiers == null && _stickyModifiers.value != 0) {
+            _stickyModifiers.value = 0
+        }
+    }
+
     fun sendTextCommit(text: String) {
         val winId = activeWindowIdAtomic
         if (runtimeHandle == 0L || winId == 0 || text.isEmpty()) return

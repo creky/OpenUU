@@ -62,7 +62,7 @@ async function ensureSchema(db) {
       )
     `),
     db.prepare(`
-      CREATE INDEX IF NOT EXISTS idx_cvs_last_seen ON client_version_seen(last_seen_ms)
+      DROP INDEX IF EXISTS idx_cvs_last_seen
     `),
   ]);
   // In-place migration for existing D1 deployments created before `pin_proof_hex`
@@ -1280,6 +1280,20 @@ async function handleCommunityFeed(request, reqUrl, env, ctx) {
 }
 
 const VERSION_STATS_RETENTION_MS = 60 * 24 * 3600 * 1000; // 60 days
+const VERSION_STATS_CACHE_TTL_SEC = 300; // 5 minutes
+const VERSION_STATS_CACHE_URL = "https://cache.openuu.internal/v1/latest-release-stats-bundle-v2";
+
+async function runWithVersionSchema(db, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (/no such table/i.test(String(err?.message || err))) {
+      await ensureSchema(db);
+      return await fn();
+    }
+    throw err;
+  }
+}
 
 function parseClientVersionUA(ua) {
   const s = String(ua || "").trim();
@@ -1310,7 +1324,6 @@ async function recordClientVersionSeen(request, channel, env) {
   const parsed = parseClientVersionUA(request?.headers?.get("User-Agent"));
   if (!parsed) return;
   try {
-    await ensureSchema(env.DB);
     const ip =
       request.headers.get("CF-Connecting-IP") ||
       request.headers.get("X-Forwarded-For") ||
@@ -1321,16 +1334,18 @@ async function recordClientVersionSeen(request, channel, env) {
     const digest = await crypto.subtle.digest("SHA-256", data);
     const clientHash = bytesToHex(new Uint8Array(digest)).slice(0, 32);
     const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO client_version_seen (client_hash, platform, version, channel, first_seen_ms, last_seen_ms, hits)
-       VALUES (?, ?, ?, ?, ?, ?, 1)
-       ON CONFLICT(client_hash) DO UPDATE SET
-         channel = excluded.channel,
-         last_seen_ms = excluded.last_seen_ms,
-         hits = hits + 1`
-    )
-      .bind(clientHash, parsed.platform, parsed.version, channel, now, now)
-      .run();
+    await runWithVersionSchema(env.DB, () =>
+      env.DB.prepare(
+        `INSERT INTO client_version_seen (client_hash, platform, version, channel, first_seen_ms, last_seen_ms, hits)
+         VALUES (?, ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(client_hash) DO UPDATE SET
+           channel = excluded.channel,
+           last_seen_ms = excluded.last_seen_ms,
+           hits = hits + 1`
+      )
+        .bind(clientHash, parsed.platform, parsed.version, channel, now, now)
+        .run()
+    );
 
     if (Math.random() < 0.01) {
       await env.DB.prepare("DELETE FROM client_version_seen WHERE last_seen_ms < ?")
@@ -1342,7 +1357,173 @@ async function recordClientVersionSeen(request, channel, env) {
   }
 }
 
-async function handleLatestReleaseStats(request, reqUrl, env) {
+function buildWindowStatsFromGroupedRows(groupedRows, windowKey, globalTotals, generatedAtMs) {
+  const uniqueFieldMap = {
+    "24h": "unique_24h",
+    "7d": "unique_7d",
+    "30d": "unique_30d",
+    all: "unique_all",
+  };
+  const hitsFieldMap = {
+    "24h": "hits_24h",
+    "7d": "hits_7d",
+    "30d": "hits_30d",
+    all: "hits_all",
+  };
+  const uField = uniqueFieldMap[windowKey] || "unique_7d";
+  const hField = hitsFieldMap[windowKey] || "hits_7d";
+
+  const byVersionMap = new Map();
+  const byPlatformMap = new Map();
+  const byChannel = { stable: 0, beta: 0 };
+  let windowUnique = 0;
+  let windowHits = 0;
+  const byPlatformVersion = [];
+
+  for (const r of groupedRows) {
+    const unique = Number(r[uField] || 0);
+    if (unique <= 0) continue;
+    const platform = String(r.platform || "Unknown");
+    const version = String(r.version || "unknown");
+    const channel = String(r.channel || "stable");
+    const hits = Number(r[hField] || 0);
+    const lastSeen = Number(r.last_seen_ms || 0);
+
+    windowUnique += unique;
+    windowHits += hits;
+    if (channel === "beta") byChannel.beta += unique;
+    else byChannel.stable += unique;
+
+    let vEntry = byVersionMap.get(version);
+    if (!vEntry) {
+      vEntry = {
+        version,
+        unique: 0,
+        hits: 0,
+        platforms: {},
+        channels: { stable: 0, beta: 0 },
+        last_seen_ms: 0,
+      };
+      byVersionMap.set(version, vEntry);
+    }
+    vEntry.unique += unique;
+    vEntry.hits += hits;
+    vEntry.platforms[platform] = (vEntry.platforms[platform] || 0) + unique;
+    if (channel === "beta") vEntry.channels.beta += unique;
+    else vEntry.channels.stable += unique;
+    if (lastSeen > vEntry.last_seen_ms) vEntry.last_seen_ms = lastSeen;
+
+    let pEntry = byPlatformMap.get(platform);
+    if (!pEntry) {
+      pEntry = { platform, unique: 0, hits: 0 };
+      byPlatformMap.set(platform, pEntry);
+    }
+    pEntry.unique += unique;
+    pEntry.hits += hits;
+
+    byPlatformVersion.push({ platform, version, channel, unique, hits, last_seen_ms: lastSeen });
+  }
+
+  const byVersion = Array.from(byVersionMap.values()).sort(
+    (a, b) => b.unique - a.unique || compareSemver(b.version, a.version)
+  );
+  const byPlatform = Array.from(byPlatformMap.values()).sort((a, b) => b.unique - a.unique);
+  byPlatformVersion.sort(
+    (a, b) => b.unique - a.unique || compareSemver(b.version, a.version)
+  );
+
+  return {
+    ok: true,
+    window: windowKey,
+    generated_at_ms: generatedAtMs,
+    totals: {
+      window_unique: windowUnique,
+      window_hits: windowHits,
+      ...globalTotals,
+    },
+    by_channel: byChannel,
+    by_platform: byPlatform,
+    by_version: byVersion,
+    by_platform_version: byPlatformVersion.slice(0, 60),
+  };
+}
+
+async function queryVersionStatsBundleFromD1(db) {
+  const now = Date.now();
+  const c24h = now - 24 * 3600 * 1000;
+  const c7d = now - 7 * 24 * 3600 * 1000;
+  const c30d = now - 30 * 24 * 3600 * 1000;
+
+  // Single sequential table scan computes global totals + all 4 time windows at once
+  const rowsRes = await runWithVersionSchema(db, () =>
+    db
+      .prepare(
+        `SELECT
+           platform,
+           version,
+           channel,
+           COUNT(*) AS unique_all,
+           COALESCE(SUM(hits), 0) AS hits_all,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_24h,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN hits ELSE 0 END), 0) AS hits_24h,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_7d,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN hits ELSE 0 END), 0) AS hits_7d,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_30d,
+           COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN hits ELSE 0 END), 0) AS hits_30d,
+           MIN(first_seen_ms) AS first_seen_ms,
+           MAX(last_seen_ms) AS last_seen_ms
+         FROM client_version_seen
+         GROUP BY platform, version, channel`
+      )
+      .bind(c24h, c24h, c7d, c7d, c30d, c30d)
+      .all()
+  );
+
+  const groupedRows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+  let uniqueAll = 0;
+  let unique24h = 0;
+  let unique7d = 0;
+  let unique30d = 0;
+  let hitsAll = 0;
+  let sinceMs = null;
+  let latestSeenMs = null;
+
+  for (const r of groupedRows) {
+    uniqueAll += Number(r.unique_all || 0);
+    unique24h += Number(r.unique_24h || 0);
+    unique7d += Number(r.unique_7d || 0);
+    unique30d += Number(r.unique_30d || 0);
+    hitsAll += Number(r.hits_all || 0);
+    const fs = Number(r.first_seen_ms || 0);
+    const ls = Number(r.last_seen_ms || 0);
+    if (fs > 0 && (sinceMs === null || fs < sinceMs)) sinceMs = fs;
+    if (ls > 0 && (latestSeenMs === null || ls > latestSeenMs)) latestSeenMs = ls;
+  }
+
+  const globalTotals = {
+    unique_24h: unique24h,
+    unique_7d: unique7d,
+    unique_30d: unique30d,
+    unique_all: uniqueAll,
+    hits_all: hitsAll,
+    since_ms: sinceMs,
+    latest_seen_ms: latestSeenMs,
+  };
+
+  const windows = {
+    "24h": buildWindowStatsFromGroupedRows(groupedRows, "24h", globalTotals, now),
+    "7d": buildWindowStatsFromGroupedRows(groupedRows, "7d", globalTotals, now),
+    "30d": buildWindowStatsFromGroupedRows(groupedRows, "30d", globalTotals, now),
+    all: buildWindowStatsFromGroupedRows(groupedRows, "all", globalTotals, now),
+  };
+
+  return {
+    generated_at_ms: now,
+    windows,
+  };
+}
+
+async function handleLatestReleaseStats(request, reqUrl, env, ctx) {
   const expectedToken = String(env?.OPS_STATS_TOKEN || "").trim();
   if (!expectedToken) {
     return jsonResponse({ error: "stats_not_configured" }, 503);
@@ -1357,126 +1538,75 @@ async function handleLatestReleaseStats(request, reqUrl, env) {
   }
 
   try {
-    await ensureSchema(env.DB);
-    const now = Date.now();
+    const forceRefresh = reqUrl?.searchParams?.get("refresh") === "1";
     const rawWindow = (reqUrl?.searchParams?.get("window") || "7d").trim().toLowerCase();
-    const windowMsMap = {
-      "24h": 24 * 3600 * 1000,
-      "7d": 7 * 24 * 3600 * 1000,
-      "30d": 30 * 24 * 3600 * 1000,
-      all: 0,
-    };
-    const windowKey = Object.prototype.hasOwnProperty.call(windowMsMap, rawWindow)
-      ? rawWindow
-      : "7d";
-    const cutoffMs = windowMsMap[windowKey] > 0 ? now - windowMsMap[windowKey] : 0;
+    const cache = typeof caches !== "undefined" && caches?.default ? caches.default : null;
+    const cacheKey = new Request(VERSION_STATS_CACHE_URL, { method: "GET" });
 
-    const totalsRow = await env.DB.prepare(
-      `SELECT
-         COUNT(*) AS unique_all,
-         COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_24h,
-         COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_7d,
-         COALESCE(SUM(CASE WHEN last_seen_ms >= ? THEN 1 ELSE 0 END), 0) AS unique_30d,
-         COALESCE(SUM(hits), 0) AS hits_all,
-         MIN(first_seen_ms) AS since_ms,
-         MAX(last_seen_ms) AS latest_seen_ms
-       FROM client_version_seen`
-    )
-      .bind(now - 24 * 3600 * 1000, now - 7 * 24 * 3600 * 1000, now - 30 * 24 * 3600 * 1000)
-      .first();
+    let bundle = null;
+    let fromCache = false;
 
-    const rowsRes = await env.DB.prepare(
-      `SELECT platform, version, channel,
-              COUNT(*) AS unique_count,
-              COALESCE(SUM(hits), 0) AS hits,
-              MAX(last_seen_ms) AS last_seen_ms
-       FROM client_version_seen
-       WHERE last_seen_ms >= ?
-       GROUP BY platform, version, channel`
-    )
-      .bind(cutoffMs)
-      .all();
-
-    const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
-    const byVersionMap = new Map();
-    const byPlatformMap = new Map();
-    const byChannel = { stable: 0, beta: 0 };
-    let windowUnique = 0;
-    let windowHits = 0;
-
-    const byPlatformVersion = rows.map((r) => {
-      const platform = String(r.platform || "Unknown");
-      const version = String(r.version || "unknown");
-      const channel = String(r.channel || "stable");
-      const unique = Number(r.unique_count || 0);
-      const hits = Number(r.hits || 0);
-      const lastSeen = Number(r.last_seen_ms || 0);
-
-      windowUnique += unique;
-      windowHits += hits;
-      if (channel === "beta") byChannel.beta += unique;
-      else byChannel.stable += unique;
-
-      let vEntry = byVersionMap.get(version);
-      if (!vEntry) {
-        vEntry = { version, unique: 0, hits: 0, platforms: {}, channels: { stable: 0, beta: 0 }, last_seen_ms: 0 };
-        byVersionMap.set(version, vEntry);
+    if (!forceRefresh && cache) {
+      const cachedResp = await cache.match(cacheKey);
+      if (cachedResp) {
+        try {
+          const parsed = await cachedResp.json();
+          if (parsed && parsed.windows && typeof parsed.windows === "object") {
+            bundle = parsed;
+            fromCache = true;
+          }
+        } catch {
+          bundle = null;
+        }
       }
-      vEntry.unique += unique;
-      vEntry.hits += hits;
-      vEntry.platforms[platform] = (vEntry.platforms[platform] || 0) + unique;
-      if (channel === "beta") vEntry.channels.beta += unique;
-      else vEntry.channels.stable += unique;
-      if (lastSeen > vEntry.last_seen_ms) vEntry.last_seen_ms = lastSeen;
+    }
 
-      let pEntry = byPlatformMap.get(platform);
-      if (!pEntry) {
-        pEntry = { platform, unique: 0, hits: 0 };
-        byPlatformMap.set(platform, pEntry);
+    if (!bundle) {
+      bundle = await queryVersionStatsBundleFromD1(env.DB);
+      fromCache = false;
+      if (cache) {
+        const cacheResp = new Response(JSON.stringify(bundle), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": `public, max-age=${VERSION_STATS_CACHE_TTL_SEC}`,
+          },
+        });
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(cache.put(cacheKey, cacheResp));
+        } else {
+          await cache.put(cacheKey, cacheResp);
+        }
       }
-      pEntry.unique += unique;
-      pEntry.hits += hits;
+    }
 
-      return { platform, version, channel, unique, hits, last_seen_ms: lastSeen };
-    });
-
-    const byVersion = Array.from(byVersionMap.values()).sort(
-      (a, b) => b.unique - a.unique || compareSemver(b.version, a.version)
-    );
-    const byPlatform = Array.from(byPlatformMap.values()).sort((a, b) => b.unique - a.unique);
-    byPlatformVersion.sort(
-      (a, b) => b.unique - a.unique || compareSemver(b.version, a.version)
-    );
-
-    return new Response(
-      JSON.stringify({
+    let bodyObj;
+    if (rawWindow === "multi") {
+      bodyObj = {
         ok: true,
-        window: windowKey,
-        generated_at_ms: now,
-        totals: {
-          window_unique: windowUnique,
-          window_hits: windowHits,
-          unique_24h: Number(totalsRow?.unique_24h || 0),
-          unique_7d: Number(totalsRow?.unique_7d || 0),
-          unique_30d: Number(totalsRow?.unique_30d || 0),
-          unique_all: Number(totalsRow?.unique_all || 0),
-          hits_all: Number(totalsRow?.hits_all || 0),
-          since_ms: totalsRow?.since_ms ? Number(totalsRow.since_ms) : null,
-          latest_seen_ms: totalsRow?.latest_seen_ms ? Number(totalsRow.latest_seen_ms) : null,
-        },
-        by_channel: byChannel,
-        by_platform: byPlatform,
-        by_version: byVersion,
-        by_platform_version: byPlatformVersion.slice(0, 60),
-      }),
-      {
-        status: 200,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-        },
-      }
-    );
+        window: "multi",
+        cached: fromCache,
+        cache_ttl_sec: VERSION_STATS_CACHE_TTL_SEC,
+        generated_at_ms: bundle.generated_at_ms,
+        windows: bundle.windows,
+      };
+    } else {
+      const validWindows = ["24h", "7d", "30d", "all"];
+      const windowKey = validWindows.includes(rawWindow) ? rawWindow : "7d";
+      bodyObj = {
+        ...bundle.windows[windowKey],
+        cached: fromCache,
+        cache_ttl_sec: VERSION_STATS_CACHE_TTL_SEC,
+      };
+    }
+
+    return new Response(JSON.stringify(bodyObj), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    });
   } catch (e) {
     return jsonResponse({ error: String(e?.message || e) }, 500);
   }
@@ -1625,7 +1755,7 @@ export default {
     }
 
     if (request.method === "GET" && path === "/v1/latest-release-stats") {
-      return handleLatestReleaseStats(request, url, env);
+      return handleLatestReleaseStats(request, url, env, ctx);
     }
 
     if ((request.method === "GET" || request.method === "HEAD") && path.startsWith("/v1/download/")) {

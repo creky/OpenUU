@@ -1,11 +1,13 @@
 package ren.onekb.openuu
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -153,6 +155,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -181,6 +186,7 @@ private const val MOUSE_UP = 2
 private const val MOUSE_DRAG = 3
 private const val BUTTON_LEFT = 0
 private const val BUTTON_RIGHT = 1
+private const val BUTTON_MIDDLE = 2
 private const val MIN_ZOOM = 1f
 private const val MAX_ZOOM = 5f
 
@@ -266,6 +272,14 @@ fun RemoteWorkspaceView(
     var viewportLogicalSize by remember { mutableStateOf(Size(960f, 640f)) }
 
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val hasHardwareKeyboard = configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+        configuration.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+    val isModalOverlayOpen = showSessionSheet ||
+        showGestureGuide ||
+        showLastWindowCloseSheet ||
+        (showAppLauncher && selectedWindowId != 0)
+    val hardwareCaptureActive = hasHardwareKeyboard && selectedWindowId != 0 && !isModalOverlayOpen
     val isSystemImeVisible = WindowInsets.ime.getBottom(density) > 0
     var sawImeVisibleForRequest by remember { mutableStateOf(false) }
     LaunchedEffect(isSystemImeVisible, imeRequestSeq) {
@@ -566,13 +580,17 @@ fun RemoteWorkspaceView(
                     )
                 }
 
-                if (selectedWindowId != 0 && showKeyboardDock) {
+                if (selectedWindowId != 0 && (showKeyboardDock || hasHardwareKeyboard)) {
                     DirectRemoteImeHost(
                         imeRequested = imeSoftKeyboardRequested,
                         imeRequestSeq = imeRequestSeq,
+                        hardwareCaptureActive = hardwareCaptureActive,
                         onCommitText = { text -> viewModel.handleDirectImeInput(text) },
                         onBackspace = { isRepeat -> viewModel.sendKeyTap(MacKeyCodes.DELETE, null, isRepeat) },
                         onKeyTap = { keyCode, isRepeat -> viewModel.sendKeyTap(keyCode, null, isRepeat) },
+                        onKeyEvent = { keyCode, isDown, isRepeat, mods ->
+                            viewModel.sendKeyEvent(keyCode, isDown, isRepeat, mods)
+                        },
                         onComposingPreviewChanged = { imeComposingPreview = it },
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -3434,6 +3452,11 @@ private fun RemoteVideoCanvas(
                         var wheelFlushJob: Job? = null
                         var latestWheelAnchor = Offset(0.5f, 0.5f)
                         var lastHoverMoveMs = 0L
+                        var activeMouseButton: Int? = null
+                        var mouseClickCount = 1
+                        var lastMouseDownMs = 0L
+                        var lastMouseDownPos = Offset.Zero
+                        var lastMouseDownButton = -1
 
                         awaitPointerEventScope {
                             while (true) {
@@ -3492,10 +3515,56 @@ private fun RemoteVideoCanvas(
                                         }
                                     }
 
-                                    PointerEventType.Move -> {
-                                        if (event.changes.any { it.pressed }) continue
+                                    PointerEventType.Press -> {
                                         val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
                                             ?: continue
+                                        stopMomentum(emitEnd = true)
+                                        event.changes.forEach { if (it.type == PointerType.Mouse) it.consume() }
+
+                                        val button = when {
+                                            event.buttons.isSecondaryPressed -> BUTTON_RIGHT
+                                            event.buttons.isTertiaryPressed -> BUTTON_MIDDLE
+                                            event.buttons.isPrimaryPressed -> BUTTON_LEFT
+                                            else -> BUTTON_LEFT
+                                        }
+                                        val nowMs = System.currentTimeMillis()
+                                        val dist = hypot(
+                                            (mouseChange.position.x - lastMouseDownPos.x).toDouble(),
+                                            (mouseChange.position.y - lastMouseDownPos.y).toDouble()
+                                        )
+                                        mouseClickCount = if (button == lastMouseDownButton && nowMs - lastMouseDownMs < 360L && dist < 18.0) {
+                                            (mouseClickCount + 1).coerceAtMost(3)
+                                        } else {
+                                            1
+                                        }
+                                        lastMouseDownMs = nowMs
+                                        lastMouseDownPos = mouseChange.position
+                                        lastMouseDownButton = button
+                                        activeMouseButton = button
+
+                                        val n = screenToNormalized(mouseChange.position)
+                                        if (touchMode == TouchMode.TRACKPAD) {
+                                            viewModel.updateCursorPos(n)
+                                            autoPanForTrackpadCursor(n)
+                                        }
+                                        dispatchMouseEvent(n, MOUSE_MOVE, button, 0)
+                                        dispatchMouseEvent(n, MOUSE_DOWN, button, mouseClickCount)
+                                    }
+
+                                    PointerEventType.Move -> {
+                                        val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                                            ?: continue
+                                        if (activeMouseButton != null || mouseChange.pressed) {
+                                            event.changes.forEach { if (it.type == PointerType.Mouse) it.consume() }
+                                            val btn = activeMouseButton ?: BUTTON_LEFT
+                                            val n = screenToNormalized(mouseChange.position)
+                                            if (touchMode == TouchMode.TRACKPAD) {
+                                                viewModel.updateCursorPos(n)
+                                                autoPanForTrackpadCursor(n)
+                                            }
+                                            dispatchMouseEvent(n, MOUSE_DRAG, btn, mouseClickCount)
+                                            continue
+                                        }
                                         val nowMs = System.currentTimeMillis()
                                         if (nowMs - lastHoverMoveMs < 16L) continue
                                         lastHoverMoveMs = nowMs
@@ -3506,6 +3575,17 @@ private fun RemoteVideoCanvas(
                                             autoPanForTrackpadCursor(n)
                                         }
                                         dispatchMouseEvent(n, MOUSE_MOVE, BUTTON_LEFT, 0)
+                                    }
+
+                                    PointerEventType.Release -> {
+                                        val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                                        val btn = activeMouseButton
+                                        if (mouseChange == null && btn == null) continue
+                                        event.changes.forEach { if (it.type == PointerType.Mouse) it.consume() }
+                                        val targetPos = mouseChange?.position ?: lastMouseDownPos
+                                        val n = screenToNormalized(targetPos)
+                                        dispatchMouseEvent(n, MOUSE_UP, btn ?: BUTTON_LEFT, mouseClickCount)
+                                        activeMouseButton = null
                                     }
 
                                     else -> Unit
@@ -3821,7 +3901,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                 }
 
                 val now = System.currentTimeMillis()
-                val pressed = event.changes.filter { it.pressed }
+                val pressed = event.changes.filter { it.pressed && it.type != PointerType.Mouse && !it.isConsumed }
 
                 if (pressed.isEmpty()) {
                     when (mode) {
@@ -4226,15 +4306,18 @@ private const val IME_SENTINEL = "\u200B\u200B\u200B\u200B"
 private fun DirectRemoteImeHost(
     imeRequested: Boolean,
     imeRequestSeq: Long,
+    hardwareCaptureActive: Boolean,
     onCommitText: (String) -> Unit,
     onBackspace: (isRepeat: Boolean) -> Unit,
     onKeyTap: (keyCode: Int, isRepeat: Boolean) -> Unit,
+    onKeyEvent: (keyCode: Int, isDown: Boolean, isRepeat: Boolean, explicitModifiers: Int?) -> Unit,
     onComposingPreviewChanged: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentOnCommit by rememberUpdatedState(onCommitText)
     val currentOnBackspace by rememberUpdatedState(onBackspace)
     val currentOnKeyTap by rememberUpdatedState(onKeyTap)
+    val currentOnKeyEvent by rememberUpdatedState(onKeyEvent)
     val currentOnComposing by rememberUpdatedState(onComposingPreviewChanged)
 
     var hostEditText by remember { mutableStateOf<DirectRemoteImeEditText?>(null) }
@@ -4257,6 +4340,7 @@ private fun DirectRemoteImeHost(
                 onCommitCallback = { currentOnCommit(it) }
                 onBackspaceCallback = { currentOnBackspace(it) }
                 onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
+                onKeyEventCallback = { code, down, rep, mods -> currentOnKeyEvent(code, down, rep, mods) }
                 onComposingCallback = { currentOnComposing(it) }
                 hostEditText = this
             }
@@ -4265,10 +4349,12 @@ private fun DirectRemoteImeHost(
             et.onCommitCallback = { currentOnCommit(it) }
             et.onBackspaceCallback = { currentOnBackspace(it) }
             et.onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
+            et.onKeyEventCallback = { code, down, rep, mods -> currentOnKeyEvent(code, down, rep, mods) }
             et.onComposingCallback = { currentOnComposing(it) }
 
             if (imeRequested) {
-                if (et.lastShownSeq != imeRequestSeq) {
+                et.showSoftInputOnFocus = true
+                if (et.lastShownSeq != imeRequestSeq || !et.hasFocus()) {
                     et.lastShownSeq = imeRequestSeq
                     et.wasRequested = true
                     et.post {
@@ -4280,8 +4366,29 @@ private fun DirectRemoteImeHost(
                         imm?.showSoftInput(et, 0)
                     }
                 }
-            } else if (et.wasRequested) {
+            } else if (hardwareCaptureActive) {
+                et.showSoftInputOnFocus = false
+                if (et.wasRequested) {
+                    et.wasRequested = false
+                    et.post {
+                        val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        imm?.hideSoftInputFromWindow(et.windowToken, 0)
+                        if (!et.hasFocus()) {
+                            et.requestFocus()
+                        }
+                        et.ensureCursorAtEndIfIdle()
+                    }
+                } else if (!et.hasFocus()) {
+                    et.post {
+                        if (!et.hasFocus()) {
+                            et.requestFocus()
+                        }
+                        et.ensureCursorAtEndIfIdle()
+                    }
+                }
+            } else if (et.wasRequested || et.hasFocus()) {
                 et.wasRequested = false
+                et.showSoftInputOnFocus = true
                 et.post {
                     val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.hideSoftInputFromWindow(et.windowToken, 0)
@@ -4296,11 +4403,150 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
     var onCommitCallback: ((String) -> Unit)? = null
     var onBackspaceCallback: ((Boolean) -> Unit)? = null
     var onKeyTapCallback: ((Int, Boolean) -> Unit)? = null
+    var onKeyEventCallback: ((Int, Boolean, Boolean, Int?) -> Unit)? = null
     var onComposingCallback: ((String) -> Unit)? = null
 
     var lastShownSeq: Long = -1L
     var wasRequested: Boolean = false
     private var internalMutation: Boolean = false
+
+    private fun isComposingNow(): Boolean {
+        val s = text ?: return false
+        val cs = BaseInputConnection.getComposingSpanStart(s)
+        val ce = BaseInputConnection.getComposingSpanEnd(s)
+        return cs >= 0 && ce > cs
+    }
+
+    private fun extractMacModifiers(event: KeyEvent): Int {
+        var mods = 0
+        if (event.isShiftPressed) mods = mods or MacModifiers.SHIFT
+        if (event.isCtrlPressed) mods = mods or MacModifiers.CONTROL
+        if (event.isAltPressed) mods = mods or MacModifiers.OPTION
+        if (event.isMetaPressed) mods = mods or MacModifiers.COMMAND
+        return mods
+    }
+
+    private fun mapSpecialAndroidKeyCode(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_DEL -> MacKeyCodes.DELETE
+        KeyEvent.KEYCODE_FORWARD_DEL -> MacKeyCodes.FORWARD_DELETE
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> MacKeyCodes.RETURN
+        KeyEvent.KEYCODE_TAB -> MacKeyCodes.TAB
+        KeyEvent.KEYCODE_ESCAPE -> MacKeyCodes.ESCAPE
+        KeyEvent.KEYCODE_DPAD_LEFT -> MacKeyCodes.LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> MacKeyCodes.RIGHT
+        KeyEvent.KEYCODE_DPAD_UP -> MacKeyCodes.UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> MacKeyCodes.DOWN
+        KeyEvent.KEYCODE_MOVE_HOME -> MacKeyCodes.HOME
+        KeyEvent.KEYCODE_MOVE_END -> MacKeyCodes.END
+        KeyEvent.KEYCODE_PAGE_UP -> MacKeyCodes.PAGE_UP
+        KeyEvent.KEYCODE_PAGE_DOWN -> MacKeyCodes.PAGE_DOWN
+        KeyEvent.KEYCODE_F1 -> MacKeyCodes.F1
+        KeyEvent.KEYCODE_F2 -> MacKeyCodes.F2
+        KeyEvent.KEYCODE_F3 -> MacKeyCodes.F3
+        KeyEvent.KEYCODE_F4 -> MacKeyCodes.F4
+        KeyEvent.KEYCODE_F5 -> MacKeyCodes.F5
+        KeyEvent.KEYCODE_F6 -> MacKeyCodes.F6
+        KeyEvent.KEYCODE_F7 -> MacKeyCodes.F7
+        KeyEvent.KEYCODE_F8 -> MacKeyCodes.F8
+        KeyEvent.KEYCODE_F9 -> MacKeyCodes.F9
+        KeyEvent.KEYCODE_F10 -> MacKeyCodes.F10
+        KeyEvent.KEYCODE_F11 -> MacKeyCodes.F11
+        KeyEvent.KEYCODE_F12 -> MacKeyCodes.F12
+        else -> null
+    }
+
+    private fun mapShortcutAndroidKeyCode(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_A -> MacKeyCodes.A
+        KeyEvent.KEYCODE_B -> MacKeyCodes.B
+        KeyEvent.KEYCODE_C -> MacKeyCodes.C
+        KeyEvent.KEYCODE_D -> MacKeyCodes.D
+        KeyEvent.KEYCODE_E -> MacKeyCodes.E
+        KeyEvent.KEYCODE_F -> MacKeyCodes.F
+        KeyEvent.KEYCODE_G -> MacKeyCodes.G
+        KeyEvent.KEYCODE_H -> MacKeyCodes.H
+        KeyEvent.KEYCODE_I -> MacKeyCodes.I
+        KeyEvent.KEYCODE_J -> MacKeyCodes.J
+        KeyEvent.KEYCODE_K -> MacKeyCodes.K
+        KeyEvent.KEYCODE_L -> MacKeyCodes.L
+        KeyEvent.KEYCODE_M -> MacKeyCodes.M
+        KeyEvent.KEYCODE_N -> MacKeyCodes.N
+        KeyEvent.KEYCODE_O -> MacKeyCodes.O
+        KeyEvent.KEYCODE_P -> MacKeyCodes.P
+        KeyEvent.KEYCODE_Q -> MacKeyCodes.Q
+        KeyEvent.KEYCODE_R -> MacKeyCodes.R
+        KeyEvent.KEYCODE_S -> MacKeyCodes.S
+        KeyEvent.KEYCODE_T -> MacKeyCodes.T
+        KeyEvent.KEYCODE_U -> MacKeyCodes.U
+        KeyEvent.KEYCODE_V -> MacKeyCodes.V
+        KeyEvent.KEYCODE_W -> MacKeyCodes.W
+        KeyEvent.KEYCODE_X -> MacKeyCodes.X
+        KeyEvent.KEYCODE_Y -> MacKeyCodes.Y
+        KeyEvent.KEYCODE_Z -> MacKeyCodes.Z
+        KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> MacKeyCodes.NUM_0
+        KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> MacKeyCodes.NUM_1
+        KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> MacKeyCodes.NUM_2
+        KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> MacKeyCodes.NUM_3
+        KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> MacKeyCodes.NUM_4
+        KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> MacKeyCodes.NUM_5
+        KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> MacKeyCodes.NUM_6
+        KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> MacKeyCodes.NUM_7
+        KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> MacKeyCodes.NUM_8
+        KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> MacKeyCodes.NUM_9
+        KeyEvent.KEYCODE_SPACE -> MacKeyCodes.SPACE
+        KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> MacKeyCodes.MINUS
+        KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_EQUALS -> MacKeyCodes.EQUAL
+        KeyEvent.KEYCODE_LEFT_BRACKET -> MacKeyCodes.LEFT_BRACKET
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> MacKeyCodes.RIGHT_BRACKET
+        KeyEvent.KEYCODE_BACKSLASH -> MacKeyCodes.BACKSLASH
+        KeyEvent.KEYCODE_SEMICOLON -> MacKeyCodes.SEMICOLON
+        KeyEvent.KEYCODE_APOSTROPHE -> MacKeyCodes.QUOTE
+        KeyEvent.KEYCODE_GRAVE -> MacKeyCodes.GRAVE
+        KeyEvent.KEYCODE_COMMA -> MacKeyCodes.COMMA
+        KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_NUMPAD_DOT -> MacKeyCodes.PERIOD
+        KeyEvent.KEYCODE_SLASH, KeyEvent.KEYCODE_NUMPAD_DIVIDE -> MacKeyCodes.SLASH
+        else -> null
+    }
+
+    private fun handlePhysicalKeyEvent(event: KeyEvent): Boolean {
+        val action = event.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+        val isFromHardware = (event.device?.isVirtual == false) ||
+            ((event.source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD)
+        if (!isFromHardware) return false
+
+        val mods = extractMacModifiers(event)
+        val hasCmdCtrlAlt = (mods and (MacModifiers.CONTROL or MacModifiers.OPTION or MacModifiers.COMMAND)) != 0
+        if (isComposingNow() && !hasCmdCtrlAlt) {
+            return false
+        }
+
+        val isDown = (action == KeyEvent.ACTION_DOWN)
+        val isRepeat = event.repeatCount > 0
+        val explicitMods: Int? = if (mods != 0) mods else null
+
+        val special = mapSpecialAndroidKeyCode(event.keyCode)
+        if (special != null) {
+            if (isDown) resetToSentinel()
+            onKeyEventCallback?.invoke(special, isDown, isRepeat, explicitMods)
+            return true
+        }
+        if (hasCmdCtrlAlt) {
+            val code = mapShortcutAndroidKeyCode(event.keyCode)
+            if (code != null) {
+                if (isDown) resetToSentinel()
+                onKeyEventCallback?.invoke(code, isDown, isRepeat, mods)
+                return true
+            }
+        }
+        return false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handlePhysicalKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     init {
         background = null

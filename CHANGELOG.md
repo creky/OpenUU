@@ -4,9 +4,20 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.7-exp.3] - 2026-12-10 (Beta Pre-release / 预览版)
+## [v0.10.7] - 2026-12-10
 
 ### English
+
+#### 🔏 Official Windows Authenticode Code Signing (SignPath Foundation)
+- **Two-Stage SignPath Foundation Authenticode Signing & PE `VERSIONINFO` (`build-windows.yml`, `.signpath/*.xml`, `crates/openuu-core/build.rs`, `scripts/build-windows.ps1`)**:
+  - Integrated SignPath Foundation open-source code signing into the Windows release pipeline: `OpenUU.exe`, `OpenUU.dll`, `openuu_core.dll`, and `openuu_win_media.dll` are Authenticode-signed before packaging `.zip` and Inno Setup, followed by a second-stage Authenticode signature on `OpenUU-Windows-x64-Setup.exe`.
+  - Embedded standard Windows PE `VERSIONINFO` resources (`CompanyName`, `FileDescription`, `FileVersion`, `ProductVersion`) into both `openuu_core.dll` and `openuu_win_media.dll`.
+
+#### ⌨️ iPad & Android Tablet Physical Mouse, Trackpad & Hardware Keyboard Support
+- **External Mouse & Magic Keyboard Trackpad Direct Pointer Passthrough (`MobileRemoteCanvasView.swift`, `RemoteWorkspaceView.kt`)**:
+  - Added full indirect pointer / external mouse & trackpad support on iPadOS and Android tablets: real-time hover tracking (automatically hiding the virtual trackpad cursor while the hardware pointer is active), primary/secondary/middle button clicks, double/triple-click detection, drag operations, and smooth scroll-wheel / two-finger trackpad scrolling.
+- **Physical Bluetooth / Magic Keyboard Key-Down & Key-Up Forwarding (`RemoteWorkspaceViews.swift`, `MobileSessionViewModel.swift`, `RemoteWorkspaceView.kt`, `OpenUUViewModel.kt`)**:
+  - Added full hardware keyboard `keyDown` / `keyUp` / key-repeat event forwarding with `Cmd` / `Ctrl` / `Alt` / `Shift` modifier shortcuts and F1–F12 / navigation keys while keeping the on-screen soft keyboard dock hidden unless explicitly opened.
 
 #### 🖥️ Fix Black Screen When Opening Full Desktop from Android / iOS to Windows
 - **Mobile Viewport Active-Window Preservation (`OpenUUViewModel.kt`, `MobileSessionViewModel.swift`, `MultiWindowCaptureManager.cs/.swift`, `AppState.cs`, `ServiceHostWorker.cs`)**:
@@ -29,7 +40,24 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 - **Atomic `identity.json` Persistence & Corrupt-File Self-Healing (`openuu-core/src/identity.rs`)**:
   - Switched all `identity.json` writes to atomic `.tmp` + `sync_all()` + `rename`, and added automatic backup (`identity.json.corrupt`) and self-healing regeneration if `identity.json` was truncated to 0 bytes or corrupted during an abrupt power loss or forced reboot.
 
+#### 🌐 Website Multi-Platform Downloads & Release-Stats Worker Caching
+- **Native Linux & Intel Mac Downloads Across 10 Languages (`deploy/cloudflare-worker/public/`, `README.md`, `README.zh-CN.md`)**:
+  - Added native Linux (`amd64` / `arm64` `.deb` and portable `.tar.gz`) and Intel Mac (`x86_64` DMG) download cards, platform auto-detection, and installation guides across all 10 website languages and bilingual READMEs.
+- **Cloudflare Worker D1 Version-Stats Consolidation & Cache (`deploy/cloudflare-worker/src/index.js`)**:
+  - Consolidated `/v1/latest-release-stats` multi-window D1 aggregation queries with a 5-minute Cloudflare Cache API layer (`?window=multi`) and lazy table initialization on `/v1/latest-release`.
+
 ### 简体中文
+
+#### 🔏 Windows 官方 Authenticode 代码签名（SignPath Foundation）
+- **接入 SignPath Foundation 两阶段代码签名与原生 DLL `VERSIONINFO`（`build-windows.yml`, `.signpath/*.xml`, `crates/openuu-core/build.rs`, `scripts/build-windows.ps1`）**：
+  - Windows 发布流水线正式接入 SignPath Foundation 开源代码签名：先对 `OpenUU.exe`、`OpenUU.dll`、`openuu_core.dll`、`openuu_win_media.dll` 进行 Authenticode 数字签名后再打包便携版 `.zip` 与安装程序，最后对 `OpenUU-Windows-x64-Setup.exe` 安装包整体进行二次签名。
+  - 为 `openuu_core.dll` 与 `openuu_win_media.dll` 嵌入标准 Windows PE `VERSIONINFO` 版本与厂商资源信息。
+
+#### ⌨️ iPad 与 Android 平板实体鼠标、触控板与外接蓝牙/妙控键盘支持
+- **外接鼠标与妙控键盘触控板原生指针直通（`MobileRemoteCanvasView.swift`, `RemoteWorkspaceView.kt`）**：
+  - 为 iPadOS 与 Android 平板/手机补齐外接鼠标与触控板支持：支持实时悬停移动（使用实体指针时自动隐藏屏幕虚拟游标）、左键/右键/中键点击、双击/三击识别、拖拽选区以及滚轮/双指触控板平滑滚动。
+- **外接蓝牙键盘 / 妙控键盘完整按键按下与抬起透传（`RemoteWorkspaceViews.swift`, `MobileSessionViewModel.swift`, `RemoteWorkspaceView.kt`, `OpenUUViewModel.kt`）**：
+  - 支持实体键盘完整 `keyDown` / `keyUp` / 长按连发、`Cmd` / `Ctrl` / `Alt` / `Shift` 组合快捷键及 F1–F12 / 方向导航键直接透传至被控电脑，接入实体键盘时无需弹出屏幕软键盘栏即可直接盲打输入。
 
 #### 🖥️ 修复 Android / iOS 远控 Windows 打开「整屏桌面」黑屏问题
 - **移动端视口激活窗口保护与流暂停修复（`OpenUUViewModel.kt`, `MobileSessionViewModel.swift`, `MultiWindowCaptureManager.cs/.swift`, `AppState.cs`, `ServiceHostWorker.cs`）**：
@@ -51,6 +79,12 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - 管理员权限单实例接管时优先跳过 `HasExited` 空壳进程、`SYSTEM` 进程、无法读取令牌/命令行的进程及所有服务 CLI 参数进程；并将全局 `DispatcherUnhandledException` 移至主窗口显示成功之后挂载，若启动期失败则明确弹窗报错并退出，绝不残留无窗口无托盘的幽灵进程。
 - **`identity.json` 原子落盘与空文件/损坏配置自动自愈（`openuu-core/src/identity.rs`）**：
   - 所有身份配置写入升级为 `.tmp` 临时文件 + `sync_all()` + 原子替换；当检测到意外断电或强制重启导致的 0 字节/损坏 `identity.json` 时，自动备份为 `identity.json.corrupt` 并自愈重建，避免损坏的配置文件同时卡死后台服务与客户端启动。
+
+#### 🌐 官网 10 语言下载矩阵补齐与版本统计 Worker 缓存优化
+- **官网（10 种语言）与双语 README 上线原生 Linux 及 Intel Mac 下载入口（`deploy/cloudflare-worker/public/`, `README.md`, `README.zh-CN.md`）**：
+  - 官网全部 10 种语言与中英双语 README 新增原生 Linux（`amd64` / `arm64` `.deb` 与免安装 `.tar.gz`）和 Intel Mac（`x86_64` DMG）下载卡片、平台自动识别与安装说明。
+- **Cloudflare Worker 版本统计 D1 聚合与缓存优化（`deploy/cloudflare-worker/src/index.js`）**：
+  - 合并 `/v1/latest-release-stats` 多时间窗口 SQL 聚合查询，新增 5 分钟 Cloudflare Cache API 缓存与 `?window=multi` 批量窗口返回，并在 `/v1/latest-release` 启用按需懒建表以降低每次更新检查的 D1 开销。
 
 ## [v0.10.5] - 2026-12-09
 

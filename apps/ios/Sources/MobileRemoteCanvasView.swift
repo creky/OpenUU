@@ -273,7 +273,19 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
     private var pinchRecognizer: UIPinchGestureRecognizer!
     private var twoFingerPanRecognizer: UIPanGestureRecognizer!
     private var holdTapSecondaryRecognizer: HoldTapSecondaryClickRecognizer!
+    private var pointerHoverRecognizer: UIHoverGestureRecognizer!
+    private var pointerScrollRecognizer: UIPanGestureRecognizer!
     private var badgeClearWorkItem: DispatchWorkItem?
+
+    // Hardware pointer (Bluetooth mouse / Magic Keyboard trackpad) state
+    private var isHardwarePointerActive: Bool = false
+    private var lastHoverDispatchTime: CFAbsoluteTime = 0
+    private var activePointerTouch: UITouch?
+    private var activePointerButton: UInt32 = 0
+    private var activePointerClickCount: UInt32 = 1
+    private var lastPointerDownTime: CFAbsoluteTime = 0
+    private var lastPointerDownPoint: CGPoint = .zero
+    private var lastPointerDownButton: UInt32 = 0
 
     var onZoomChanged: ((CGFloat) -> Void)?
     var onCursorPosChanged: ((CGPoint) -> Void)?
@@ -434,11 +446,30 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         threeFingerSwipeDown.direction = .down
         threeFingerSwipeDown.delegate = self
 
+        let directTouchOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        [
+            brakeObserver,
+            singleTap, twoFingerTap, holdTapSecondary, longPress,
+            oneFingerPan, twoFingerPan,
+            threeFingerTap, threeFingerSwipeUp, threeFingerSwipeDown
+        ].forEach { $0.allowedTouchTypes = directTouchOnly }
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handlePointerHover(_:)))
+        hover.delegate = self
+        pointerHoverRecognizer = hover
+
+        let pointerScroll = UIPanGestureRecognizer(target: self, action: #selector(handlePointerScroll(_:)))
+        pointerScroll.allowedTouchTypes = []
+        pointerScroll.allowedScrollTypesMask = .all
+        pointerScroll.delegate = self
+        pointerScrollRecognizer = pointerScroll
+
         [
             brakeObserver,
             singleTap, twoFingerTap, holdTapSecondary, longPress,
             oneFingerPan, twoFingerPan, pinch,
-            threeFingerTap, threeFingerSwipeUp, threeFingerSwipeDown
+            threeFingerTap, threeFingerSwipeUp, threeFingerSwipeDown,
+            hover, pointerScroll
         ].forEach { addGestureRecognizer($0) }
     }
 
@@ -522,7 +553,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
             }
         }
 
-        cursorView.isHidden = (touchMode != .trackpad)
+        cursorView.isHidden = (touchMode != .trackpad) || isHardwarePointerActive
         if aspectChanged || fitModeChanged || immersiveChanged {
             setNeedsLayout()
         } else {
@@ -1297,6 +1328,137 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         guard gesture.state == .ended else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         onToggleToolbar?()
+    }
+
+    // MARK: - Hardware Mouse & Trackpad (iPadOS Indirect Pointer)
+
+    @objc private func handlePointerHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            if !isHardwarePointerActive {
+                isHardwarePointerActive = true
+                cursorView.isHidden = true
+            }
+            let now = CFAbsoluteTimeGetCurrent()
+            if gesture.state == .changed && now - lastHoverDispatchTime < 0.008 {
+                return
+            }
+            lastHoverDispatchTime = now
+            let pt = normalizedPoint(atSelfPoint: gesture.location(in: self))
+            if touchMode == .trackpad {
+                cursorPos = pt
+                autoPanViewportForCursorIfNeeded()
+                onCursorPosChanged?(pt)
+            }
+            dispatchMouse(nx: pt.x, ny: pt.y, type: 0, button: 0, clickCount: 0)
+
+        case .ended, .cancelled, .failed:
+            isHardwarePointerActive = false
+            cursorView.isHidden = (touchMode != .trackpad)
+
+        default:
+            break
+        }
+    }
+
+    @objc private func handlePointerScroll(_ gesture: UIPanGestureRecognizer) {
+        let pt = normalizedPoint(atSelfPoint: gesture.location(in: self))
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        let mapped = remoteScrollDelta(fromCanvasDelta: delta)
+
+        switch gesture.state {
+        case .began:
+            stopMomentum(emitEndEvent: false)
+            dispatchScroll(nx: pt.x, ny: pt.y, dx: mapped.dx, dy: mapped.dy, scrollPhase: 1, momentumPhase: 0)
+        case .changed:
+            if mapped.dx != 0 || mapped.dy != 0 {
+                dispatchScroll(nx: pt.x, ny: pt.y, dx: mapped.dx, dy: mapped.dy, scrollPhase: 2, momentumPhase: 0)
+            }
+        case .ended, .cancelled, .failed:
+            dispatchScroll(nx: pt.x, ny: pt.y, dx: 0, dy: 0, scrollPhase: 4, momentumPhase: 0)
+        default:
+            break
+        }
+    }
+
+    private func resolvePointerButton(from event: UIEvent?) -> UInt32 {
+        guard let mask = event?.buttonMask else { return 0 }
+        if mask.contains(.secondary) { return 1 }
+        if mask.contains(.primary) { return 0 }
+        if mask.rawValue != 0 { return 2 }
+        return 0
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let pointerTouch = touches.first(where: { $0.type == .indirectPointer }) else {
+            super.touchesBegan(touches, with: event)
+            return
+        }
+        stopMomentum(emitEndEvent: true)
+        if !isHardwarePointerActive {
+            isHardwarePointerActive = true
+            cursorView.isHidden = true
+        }
+
+        let button = resolvePointerButton(from: event)
+        let now = CFAbsoluteTimeGetCurrent()
+        let selfPt = pointerTouch.location(in: self)
+        if button == lastPointerDownButton
+            && now - lastPointerDownTime < 0.36
+            && hypot(selfPt.x - lastPointerDownPoint.x, selfPt.y - lastPointerDownPoint.y) < 12.0 {
+            activePointerClickCount = min(activePointerClickCount + 1, 3)
+        } else {
+            activePointerClickCount = 1
+        }
+        lastPointerDownTime = now
+        lastPointerDownPoint = selfPt
+        lastPointerDownButton = button
+
+        activePointerTouch = pointerTouch
+        activePointerButton = button
+
+        let pt = normalizedPoint(atSelfPoint: selfPt)
+        if touchMode == .trackpad {
+            cursorPos = pt
+            onCursorPosChanged?(pt)
+        }
+        dispatchMouse(nx: pt.x, ny: pt.y, type: 0, button: button, clickCount: 0)
+        dispatchMouse(nx: pt.x, ny: pt.y, type: 1, button: button, clickCount: activePointerClickCount)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let pointerTouch = activePointerTouch, touches.contains(pointerTouch) else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        let pt = normalizedPoint(atSelfPoint: pointerTouch.location(in: self))
+        if touchMode == .trackpad {
+            cursorPos = pt
+            autoPanViewportForCursorIfNeeded()
+            onCursorPosChanged?(pt)
+        }
+        dispatchMouse(nx: pt.x, ny: pt.y, type: 3, button: activePointerButton, clickCount: activePointerClickCount)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let pointerTouch = activePointerTouch, touches.contains(pointerTouch) else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
+        let pt = normalizedPoint(atSelfPoint: pointerTouch.location(in: self))
+        dispatchMouse(nx: pt.x, ny: pt.y, type: 2, button: activePointerButton, clickCount: activePointerClickCount)
+        activePointerTouch = nil
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let pointerTouch = activePointerTouch, touches.contains(pointerTouch) else {
+            super.touchesCancelled(touches, with: event)
+            return
+        }
+        let pt = normalizedPoint(atSelfPoint: pointerTouch.location(in: self))
+        dispatchMouse(nx: pt.x, ny: pt.y, type: 2, button: activePointerButton, clickCount: activePointerClickCount)
+        activePointerTouch = nil
     }
 
     // MARK: - UIGestureRecognizerDelegate

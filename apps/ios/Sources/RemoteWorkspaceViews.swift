@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -16,6 +17,7 @@ struct RemoteWorkspaceContainer: View {
     @State private var imeRequestSeq: Int = 0
     @State private var isIMEEditing = false
     @State private var imeComposingPreview = ""
+    @State private var hasHardwareKeyboard = (GCKeyboard.coalesced != nil)
     @State private var showSessionSheet = false
     @State private var showLastWindowDialog = false
     @State private var showFileImporter = false
@@ -62,6 +64,18 @@ struct RemoteWorkspaceContainer: View {
 
     private var isWideWorkspaceBar: Bool {
         viewportSize.width >= 600
+    }
+
+    private var isModalOverlayOpen: Bool {
+        showSessionSheet
+            || showFileImporter
+            || showLastWindowDialog
+            || (viewModel.showAppLauncher && viewModel.selectedWindowID != 0)
+            || viewModel.showGestureGuide
+    }
+
+    private var shouldCaptureHardwareKeyboard: Bool {
+        hasHardwareKeyboard && viewModel.selectedWindowID != 0 && !isModalOverlayOpen
     }
 
     var body: some View {
@@ -208,10 +222,11 @@ struct RemoteWorkspaceContainer: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
 
-                    if viewModel.selectedWindowID != 0 && showKeyboardDock {
+                    if viewModel.selectedWindowID != 0 && (showKeyboardDock || hasHardwareKeyboard) {
                         DirectRemoteIMEHost(
                             imeRequested: imeRequested,
                             imeRequestSeq: imeRequestSeq,
+                            hardwareCaptureActive: shouldCaptureHardwareKeyboard,
                             onCommitText: { text in
                                 viewModel.handleDirectIMEInput(text)
                             },
@@ -221,8 +236,13 @@ struct RemoteWorkspaceContainer: View {
                             onReturnKey: {
                                 viewModel.sendKeyTap(keyCode: MacKeyCodes.returnKey)
                             },
-                            onHardwareKeyTap: { keyCode, explicitMods, isRepeat in
-                                viewModel.sendKeyTap(keyCode: keyCode, explicitModifiers: explicitMods, isRepeat: isRepeat)
+                            onHardwareKeyEvent: { keyCode, isDown, isRepeat, explicitMods in
+                                viewModel.sendKeyEvent(
+                                    keyCode: keyCode,
+                                    isDown: isDown,
+                                    isRepeat: isRepeat,
+                                    explicitModifiers: explicitMods
+                                )
                             },
                             onComposingPreview: { preview in
                                 imeComposingPreview = preview
@@ -259,7 +279,7 @@ struct RemoteWorkspaceContainer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
                     GeometryReader { canvasGeo in
-                        let kbOpen = showKeyboardDock || isIMEEditing || imeRequested
+                        let kbOpen = showKeyboardDock || imeRequested || (!hasHardwareKeyboard && isIMEEditing)
                         Color.clear
                             .onAppear {
                                 viewModel.reportCanvasViewport(size: canvasGeo.size, isKeyboardOpen: kbOpen)
@@ -267,7 +287,7 @@ struct RemoteWorkspaceContainer: View {
                             .onChange(of: canvasGeo.size) { _, newSize in
                                 viewModel.reportCanvasViewport(
                                     size: newSize,
-                                    isKeyboardOpen: showKeyboardDock || isIMEEditing || imeRequested
+                                    isKeyboardOpen: showKeyboardDock || imeRequested || (!hasHardwareKeyboard && isIMEEditing)
                                 )
                             }
                             .onChange(of: kbOpen) { _, nowOpen in
@@ -457,6 +477,12 @@ struct RemoteWorkspaceContainer: View {
         .onDisappear {
             tabRevealTask?.cancel()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+            hasHardwareKeyboard = (GCKeyboard.coalesced != nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            hasHardwareKeyboard = (GCKeyboard.coalesced != nil)
+        }
         .sheet(isPresented: appSwitcherSheetBinding) {
             RemoteAppSwitcherSheet(viewModel: viewModel)
                 .presentationDetents([.medium, .large])
@@ -572,7 +598,7 @@ struct RemoteWorkspaceContainer: View {
             }
             return
         }
-        if isIMEEditing || imeRequested {
+        if imeRequested || (!hasHardwareKeyboard && isIMEEditing) {
             imeRequested = false
             isIMEEditing = false
             imeComposingPreview = ""
@@ -2342,10 +2368,11 @@ private struct SessionControlSheet: View {
 private struct DirectRemoteIMEHost: UIViewRepresentable {
     let imeRequested: Bool
     let imeRequestSeq: Int
+    let hardwareCaptureActive: Bool
     let onCommitText: (String) -> Void
     let onBackspace: (Bool) -> Void
     let onReturnKey: () -> Void
-    let onHardwareKeyTap: (UInt32, UInt32?, Bool) -> Void
+    let onHardwareKeyEvent: (UInt32, Bool, Bool, UInt32?) -> Void
     let onComposingPreview: (String) -> Void
     let onEditingChanged: (Bool) -> Void
 
@@ -2357,12 +2384,23 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
 
     func updateUIView(_ uiView: DirectRemoteIMETextField, context: Context) {
         applyCallbacks(to: uiView)
+        let shouldBeFirstResponder = imeRequested || hardwareCaptureActive
         if imeRequested {
-            if uiView.lastShownSeq != imeRequestSeq {
+            if uiView.lastShownSeq != imeRequestSeq || !uiView.isFirstResponder {
                 uiView.lastShownSeq = imeRequestSeq
                 uiView.wasRequested = true
                 DispatchQueue.main.async {
-                    if !uiView.isFirstResponder {
+                    if uiView.window != nil && !uiView.isFirstResponder {
+                        _ = uiView.becomeFirstResponder()
+                    }
+                    uiView.ensureCursorAtEndIfIdle()
+                }
+            }
+        } else if shouldBeFirstResponder {
+            uiView.wasRequested = true
+            if !uiView.isFirstResponder {
+                DispatchQueue.main.async {
+                    if uiView.window != nil && !uiView.isFirstResponder {
                         _ = uiView.becomeFirstResponder()
                     }
                     uiView.ensureCursorAtEndIfIdle()
@@ -2379,6 +2417,7 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: DirectRemoteIMETextField, coordinator: ()) {
+        uiView.releaseAllActiveHardwarePresses()
         if uiView.isFirstResponder {
             _ = uiView.resignFirstResponder()
         }
@@ -2388,7 +2427,7 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
         tf.onCommitText = onCommitText
         tf.onBackspace = onBackspace
         tf.onReturnKey = onReturnKey
-        tf.onHardwareKeyTap = onHardwareKeyTap
+        tf.onHardwareKeyEvent = onHardwareKeyEvent
         tf.onComposingPreview = onComposingPreview
         tf.onEditingStateChanged = onEditingChanged
     }
@@ -2400,13 +2439,14 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
     var onCommitText: ((String) -> Void)?
     var onBackspace: ((Bool) -> Void)?
     var onReturnKey: (() -> Void)?
-    var onHardwareKeyTap: ((UInt32, UInt32?, Bool) -> Void)?
+    var onHardwareKeyEvent: ((UInt32, Bool, Bool, UInt32?) -> Void)?
     var onComposingPreview: ((String) -> Void)?
     var onEditingStateChanged: ((Bool) -> Void)?
 
     var lastShownSeq: Int = -1
     var wasRequested: Bool = false
     private var internalMutation: Bool = false
+    private var activeHardwarePresses: [UIKeyboardHIDUsage: (keyCode: UInt32, mods: UInt32)] = [:]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2432,6 +2472,15 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func releaseAllActiveHardwarePresses() {
+        guard !activeHardwarePresses.isEmpty else { return }
+        let entries = Array(activeHardwarePresses.values)
+        activeHardwarePresses.removeAll()
+        for entry in entries {
+            onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
+        }
+    }
+
     override func deleteBackward() {
         if markedTextRange != nil {
             super.deleteBackward()
@@ -2440,6 +2489,95 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
         }
         resetToSentinel()
         onBackspace?(false)
+    }
+
+    private static func mapSpecialHIDUsage(_ usage: UIKeyboardHIDUsage) -> UInt32? {
+        switch usage {
+        case .keyboardReturnOrEnter, .keypadEnter: return MacKeyCodes.returnKey
+        case .keyboardEscape: return MacKeyCodes.escape
+        case .keyboardTab: return MacKeyCodes.tab
+        case .keyboardDeleteOrBackspace: return MacKeyCodes.delete
+        case .keyboardDeleteForward: return MacKeyCodes.forwardDelete
+        case .keyboardLeftArrow: return MacKeyCodes.left
+        case .keyboardRightArrow: return MacKeyCodes.right
+        case .keyboardUpArrow: return MacKeyCodes.up
+        case .keyboardDownArrow: return MacKeyCodes.down
+        case .keyboardHome: return MacKeyCodes.home
+        case .keyboardEnd: return MacKeyCodes.end
+        case .keyboardPageUp: return MacKeyCodes.pageUp
+        case .keyboardPageDown: return MacKeyCodes.pageDown
+        case .keyboardF1: return MacKeyCodes.f1
+        case .keyboardF2: return MacKeyCodes.f2
+        case .keyboardF3: return MacKeyCodes.f3
+        case .keyboardF4: return MacKeyCodes.f4
+        case .keyboardF5: return MacKeyCodes.f5
+        case .keyboardF6: return MacKeyCodes.f6
+        case .keyboardF7: return MacKeyCodes.f7
+        case .keyboardF8: return MacKeyCodes.f8
+        case .keyboardF9: return MacKeyCodes.f9
+        case .keyboardF10: return MacKeyCodes.f10
+        case .keyboardF11: return MacKeyCodes.f11
+        case .keyboardF12: return MacKeyCodes.f12
+        default: return nil
+        }
+    }
+
+    private static func mapShortcutHIDUsage(_ usage: UIKeyboardHIDUsage, fallbackChar: Character?) -> UInt32? {
+        switch usage {
+        case .keyboardA: return MacKeyCodes.a
+        case .keyboardB: return MacKeyCodes.b
+        case .keyboardC: return MacKeyCodes.c
+        case .keyboardD: return MacKeyCodes.d
+        case .keyboardE: return MacKeyCodes.e
+        case .keyboardF: return MacKeyCodes.f
+        case .keyboardG: return MacKeyCodes.g
+        case .keyboardH: return MacKeyCodes.h
+        case .keyboardI: return MacKeyCodes.i
+        case .keyboardJ: return MacKeyCodes.j
+        case .keyboardK: return MacKeyCodes.k
+        case .keyboardL: return MacKeyCodes.l
+        case .keyboardM: return MacKeyCodes.m
+        case .keyboardN: return MacKeyCodes.n
+        case .keyboardO: return MacKeyCodes.o
+        case .keyboardP: return MacKeyCodes.p
+        case .keyboardQ: return MacKeyCodes.q
+        case .keyboardR: return MacKeyCodes.r
+        case .keyboardS: return MacKeyCodes.s
+        case .keyboardT: return MacKeyCodes.t
+        case .keyboardU: return MacKeyCodes.u
+        case .keyboardV: return MacKeyCodes.v
+        case .keyboardW: return MacKeyCodes.w
+        case .keyboardX: return MacKeyCodes.x
+        case .keyboardY: return MacKeyCodes.y
+        case .keyboardZ: return MacKeyCodes.z
+        case .keyboard0, .keypad0: return MacKeyCodes.num0
+        case .keyboard1, .keypad1: return MacKeyCodes.num1
+        case .keyboard2, .keypad2: return MacKeyCodes.num2
+        case .keyboard3, .keypad3: return MacKeyCodes.num3
+        case .keyboard4, .keypad4: return MacKeyCodes.num4
+        case .keyboard5, .keypad5: return MacKeyCodes.num5
+        case .keyboard6, .keypad6: return MacKeyCodes.num6
+        case .keyboard7, .keypad7: return MacKeyCodes.num7
+        case .keyboard8, .keypad8: return MacKeyCodes.num8
+        case .keyboard9, .keypad9: return MacKeyCodes.num9
+        case .keyboardSpacebar: return MacKeyCodes.space
+        case .keyboardHyphen, .keypadHyphen: return MacKeyCodes.minus
+        case .keyboardEqualSign, .keypadEqualSign: return MacKeyCodes.equal
+        case .keyboardOpenBracket: return MacKeyCodes.leftBracket
+        case .keyboardCloseBracket: return MacKeyCodes.rightBracket
+        case .keyboardBackslash: return MacKeyCodes.backslash
+        case .keyboardSemicolon: return MacKeyCodes.semicolon
+        case .keyboardQuote: return MacKeyCodes.quote
+        case .keyboardGraveAccentAndTilde: return MacKeyCodes.grave
+        case .keyboardComma: return MacKeyCodes.comma
+        case .keyboardPeriod, .keypadPeriod: return MacKeyCodes.period
+        case .keyboardSlash, .keypadSlash: return MacKeyCodes.slash
+        default:
+            if let ch = fallbackChar, let (code, _) = MacKeyCodes.asciiToKeyAndShift(ch) {
+                return code
+            }
+            return nil
+        }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -2460,48 +2598,51 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
             if key.modifierFlags.contains(.command) { mods |= MacModifiers.command }
             let explicitMods: UInt32? = mods != 0 ? mods : nil
 
-            let mappedSpecial: UInt32? = switch key.keyCode {
-            case .keyboardReturnOrEnter, .keypadEnter: MacKeyCodes.returnKey
-            case .keyboardEscape: MacKeyCodes.escape
-            case .keyboardTab: MacKeyCodes.tab
-            case .keyboardDeleteForward: MacKeyCodes.forwardDelete
-            case .keyboardLeftArrow: MacKeyCodes.left
-            case .keyboardRightArrow: MacKeyCodes.right
-            case .keyboardUpArrow: MacKeyCodes.up
-            case .keyboardDownArrow: MacKeyCodes.down
-            case .keyboardHome: MacKeyCodes.home
-            case .keyboardEnd: MacKeyCodes.end
-            case .keyboardPageUp: MacKeyCodes.pageUp
-            case .keyboardPageDown: MacKeyCodes.pageDown
-            case .keyboardF1: MacKeyCodes.f1
-            case .keyboardF2: MacKeyCodes.f2
-            case .keyboardF3: MacKeyCodes.f3
-            case .keyboardF4: MacKeyCodes.f4
-            case .keyboardF5: MacKeyCodes.f5
-            case .keyboardF6: MacKeyCodes.f6
-            case .keyboardF7: MacKeyCodes.f7
-            case .keyboardF8: MacKeyCodes.f8
-            case .keyboardF9: MacKeyCodes.f9
-            case .keyboardF10: MacKeyCodes.f10
-            case .keyboardF11: MacKeyCodes.f11
-            case .keyboardF12: MacKeyCodes.f12
-            default: nil
-            }
-
-            if let special = mappedSpecial {
+            if let special = Self.mapSpecialHIDUsage(key.keyCode) {
                 resetToSentinel()
-                onHardwareKeyTap?(special, explicitMods, false)
-            } else if (mods & (MacModifiers.command | MacModifiers.control)) != 0,
-                      let ch = key.charactersIgnoringModifiers.first,
-                      let (code, _) = MacKeyCodes.asciiToKeyAndShift(ch) {
+                let isRepeat = activeHardwarePresses[key.keyCode] != nil
+                activeHardwarePresses[key.keyCode] = (special, mods)
+                onHardwareKeyEvent?(special, true, isRepeat, explicitMods)
+            } else if (mods & (MacModifiers.command | MacModifiers.control | MacModifiers.option)) != 0,
+                      let code = Self.mapShortcutHIDUsage(key.keyCode, fallbackChar: key.charactersIgnoringModifiers.first) {
                 resetToSentinel()
-                onHardwareKeyTap?(code, mods, false)
+                let isRepeat = activeHardwarePresses[key.keyCode] != nil
+                activeHardwarePresses[key.keyCode] = (code, mods)
+                onHardwareKeyEvent?(code, true, isRepeat, mods)
             } else {
                 unhandled.insert(press)
             }
         }
         if !unhandled.isEmpty {
             super.pressesBegan(unhandled, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let usage = press.key?.keyCode, let entry = activeHardwarePresses.removeValue(forKey: usage) {
+                onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let usage = press.key?.keyCode, let entry = activeHardwarePresses.removeValue(forKey: usage) {
+                onHardwareKeyEvent?(entry.keyCode, false, false, entry.mods != 0 ? entry.mods : nil)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesCancelled(unhandled, with: event)
         }
     }
 
