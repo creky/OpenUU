@@ -641,11 +641,17 @@
 
     const heroMoreLink = document.getElementById("hero-more-link");
     if (heroMoreLink) {
+      heroMoreLink.setAttribute("href", detectedOS === "harmonyos" ? "#harmonyos" : "#download");
       if (detectedOS === "web") heroMoreLink.textContent = t("hero.more.web");
+      else if (detectedOS === "harmonyos") heroMoreLink.textContent = t("hero.more.harmonyos");
       else if (detectedOS === "macos" || detectedOS === "windows" || detectedOS === "linux")
         heroMoreLink.textContent = t("hero.more.desktop");
       else heroMoreLink.textContent = t("hero.more.mobile");
     }
+
+    document.querySelectorAll(".plat-chip[data-plat]").forEach((chip) => {
+      chip.classList.toggle("is-current", chip.getAttribute("data-plat") === detectedOS);
+    });
   }
 
   function detectOS() {
@@ -654,18 +660,28 @@
     const isIOS =
       /iPad|iPhone|iPod/i.test(ua) ||
       (platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const isAndroid = /Android/i.test(ua);
+    // HarmonyOS NEXT (PC / tablet / phone) reports "OpenHarmony" and "ArkWeb" and has
+    // no Android layer. Older Android-based HarmonyOS 2–4 also says "HarmonyOS" but
+    // includes "Android" and cannot install NEXT apps, so it keeps the .apk.
+    const isAndroidUA = /Android/i.test(ua);
+    const isHarmonyOS =
+      /OpenHarmony|ArkWeb/i.test(ua) ||
+      /HarmonyOS|OpenHarmony/i.test(platform) ||
+      (/HarmonyOS/i.test(ua) && !isAndroidUA);
+    const isAndroid = isAndroidUA && !isHarmonyOS;
     const isChromeOS = /CrOS/i.test(ua) || /Chrome OS/i.test(platform);
     const isWindows = /Win/i.test(platform) || /Windows NT/i.test(ua);
     const isMac = /Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(ua);
     const isLinux =
+      !isHarmonyOS &&
       !isAndroid &&
       !isChromeOS &&
       (/Linux|X11/i.test(platform) || /Linux|X11|Ubuntu|Debian|Fedora|Mint/i.test(ua));
     isArmLinux = isLinux && /\b(aarch64|arm64)\b/i.test(`${ua} ${platform}`);
 
     // ChromeOS and anything unrecognised get the zero-install Web client.
-    if (isAndroid) detectedOS = "android";
+    if (isHarmonyOS) detectedOS = "harmonyos";
+    else if (isAndroid) detectedOS = "android";
     else if (isIOS) detectedOS = "ios";
     else if (isChromeOS) detectedOS = "web";
     else if (isWindows) detectedOS = "windows";
@@ -1103,7 +1119,28 @@
     return Promise.allSettled([syncDownloads(), syncStars()]);
   }
 
-  // 6. Copy helper (language-aware)
+  // 6. Gentle scroll reveal. Content stays visible unless JS opts in here, and
+  //    reduced-motion visitors never get the hidden starting state.
+  function initReveal() {
+    const els = document.querySelectorAll("[data-reveal]");
+    if (!els.length || reducedMotionMq.matches || typeof IntersectionObserver === "undefined") return;
+    document.documentElement.classList.add("js-reveal");
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => {
+          if (!e.isIntersecting) return;
+          e.target.classList.add("is-in");
+          io.unobserve(e.target);
+        });
+      },
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.06 }
+    );
+    els.forEach((el) => io.observe(el));
+    // Anchor jumps (e.g. #harmonyos) must never land on a still-hidden block.
+    window.addEventListener("hashchange", () => els.forEach((el) => el.classList.add("is-in")));
+  }
+
+  // 7. Copy helper (language-aware)
   function bindCopy(id, getText, normalKey) {
     const btn = document.getElementById(id);
     if (!btn) return;
@@ -1141,6 +1178,7 @@
     syncPrompt();
 
     initDesktopStage();
+    initReveal();
     detectOS();
     initWinFallback();
     renderHealthStatus();

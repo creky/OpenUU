@@ -34,7 +34,7 @@
   <meta property="og:image" content="https://openuu.1kb.ren/assets/single-window-mode.webp" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="stylesheet" href="/styles.css?v=20261209-2" />
+  <link rel="stylesheet" href="/styles.css?v=20261211-1" />
 </head>
 <body>
   <!-- ========================================================================
@@ -122,10 +122,11 @@
          HERO + DESKTOP DEMO
          ====================================================================== -->
     <section class="hero">
+      <div class="hero-aurora" aria-hidden="true"></div>
       <div class="container">
-        <a href="#download" class="hero-announce">
+        <a href="#harmonyos" class="hero-announce">
           <i class="live-dot" aria-hidden="true"></i>
-          <span data-i18n="hero.announce">v0.10.5 · 原生 Linux 支持（X11 & Wayland）、局域网直连加固与 10 语种 ›</span>
+          <span data-i18n="hero.announce">全新 · 鸿蒙 NEXT 原生控制端开启公测（PC / 平板 / 手机）›</span>
         </a>
 
         <h1 data-i18n-html="hero.h1">把另一台电脑上的软件，<br />直接拉到眼前用。</h1>
@@ -152,7 +153,7 @@
         </p>
 
         <div class="hero-reassure">
-          <span data-i18n="hero.r1">Mac · Windows · Linux · iOS · 安卓 · 网页版</span>
+          <span data-i18n="hero.r1">Mac · Windows · Linux · iOS · 安卓 · 鸿蒙 · 网页版</span>
           <i aria-hidden="true">·</i>
           <span data-i18n="hero.r2">完全免费不限速</span>
           <i aria-hidden="true">·</i>
@@ -160,6 +161,39 @@
           <i aria-hidden="true">·</i>
           <span class="ver-tag"><span data-i18n="hero.ver_prefix">当前版本 </span><b data-ver>v0.10.7</b></span>
         </div>
+
+        <!-- Platform overview: every chip jumps to its download card -->
+        <nav class="platform-strip" data-i18n-aria="plat.aria" aria-label="支持的平台">
+          <a href="#download" class="plat-chip" data-plat="macos">
+            <svg width="15" height="15" viewBox="0 0 170 170" fill="currentColor" aria-hidden="true"><path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.35.13-9.13-1.9-14.34-6.08-3.69-3.03-7.61-7.82-11.77-14.37-5.81-9.11-10.58-19.65-14.31-31.62-3.73-11.97-5.59-23.16-5.59-33.58 0-12.71 3.18-23.16 9.54-31.34 6.36-8.18 14.37-12.42 24.03-12.71 4.81 0 10.37 1.48 16.68 4.42 6.31 2.95 10.37 4.47 12.18 4.58 1.45 0 5.95-1.76 13.5-5.27 7.55-3.51 13.89-4.99 19.03-4.43 14.2 1.15 24.88 6.74 32.04 16.78-12.75 7.74-19.02 18.57-18.81 32.49.21 10.83 4.24 19.83 12.09 27.01 5.48 5.05 11.97 8.15 19.47 9.31-1.56 4.79-3.3 9.47-5.2 14.02ZM119.22 31.01c0 8.49-3.1 16.43-9.3 23.82-7.47 8.73-16.52 13.78-26.37 12.99-.13-1.02-.2-2.12-.2-3.3 0-8.15 3.55-16.88 9.85-24.06 3.15-3.61 7.15-6.61 12-9.01 4.85-2.39 9.44-3.72 13.77-3.98.17 1.19.25 2.37.25 3.54Z"/></svg>
+            <span>macOS</span>
+          </a>
+          <a href="#download" class="plat-chip" data-plat="windows">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.1 10.4 4v7.2H3V5.1Zm8.4-1.2L21 2.5v8.7h-9.6V3.9ZM3 12.8h7.4V20L3 18.9v-6.1Zm8.4 0H21v8.7l-9.6-1.4v-7.3Z"/></svg>
+            <span>Windows</span>
+          </a>
+          <a href="#download" class="plat-chip" data-plat="linux">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><polyline points="7 10 10 12.5 7 15"/><line x1="12.5" y1="15" x2="17" y2="15"/></svg>
+            <span>Linux</span>
+          </a>
+          <a href="#download" class="plat-chip" data-plat="ios">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/></svg>
+            <span>iOS / iPadOS</span>
+          </a>
+          <a href="#download" class="plat-chip" data-plat="android">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.6 9.48 19.44 6.3a.38.38 0 0 0-.66-.38l-1.87 3.23a11.4 11.4 0 0 0-9.82 0L5.22 5.92a.38.38 0 1 0-.66.38L6.4 9.48A10.8 10.8 0 0 0 1 18h22a10.8 10.8 0 0 0-5.4-8.52ZM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z"/></svg>
+            <span data-i18n="plat.android">安卓</span>
+          </a>
+          <a href="#harmonyos" class="plat-chip plat-chip-new" data-plat="harmonyos">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7.5 14.5a5 5 0 0 0 9 0"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/></svg>
+            <span data-i18n="plat.harmony">鸿蒙 NEXT</span>
+            <em data-i18n="plat.new">新</em>
+          </a>
+          <a href="/web/" class="plat-chip" data-plat="web">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span data-i18n="plat.web">网页版</span>
+          </a>
+        </nav>
 
         <!-- Static preview for small screens (no animation, no timers) -->
         <figure class="stage-static">
@@ -656,13 +690,13 @@
          ====================================================================== -->
     <section class="section" id="why">
       <div class="container">
-        <div class="sec-head">
+        <div class="sec-head" data-reveal>
           <h2 data-i18n="why.h2">远程的是软件，不是整块屏幕</h2>
           <p data-i18n="why.sub">OpenUU 可以只传另一台设备上的某一个窗口，而不是它的整个桌面。</p>
         </div>
 
         <!-- Flagship: Single-App Window Mode -->
-        <article class="window-spotlight">
+        <article class="window-spotlight" data-reveal>
           <header class="ws-head">
             <div>
               <span class="win-eyebrow"><i class="live-dot" aria-hidden="true"></i><span data-i18n="win.eyebrow">窗口独立远程</span></span>
@@ -750,7 +784,7 @@
           </ul>
         </article>
 
-        <div class="cards-3">
+        <div class="cards-3" data-reveal>
           <div class="soft-card">
             <svg class="feat-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
@@ -786,7 +820,7 @@
         </div>
 
         <!-- Phone & Tablet Card -->
-        <div class="mobile-showcase" id="mobile">
+        <div class="mobile-showcase" id="mobile" data-reveal>
           <div>
             <h3 class="mobile-showcase-title" data-i18n="mob.h3">
               用手机操作电脑，窗口自动适配手机屏幕
@@ -830,7 +864,7 @@
         </div>
 
         <!-- v0.9 desktop workspace, link diagnostics, Windows service -->
-        <div class="cards-3 cards-follow">
+        <div class="cards-3 cards-follow" data-reveal>
           <div class="soft-card">
             <svg class="feat-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
@@ -963,12 +997,12 @@
          ====================================================================== -->
     <section class="section section-alt" id="how">
       <div class="container">
-        <div class="sec-head">
+        <div class="sec-head" data-reveal>
           <h2 data-i18n="how.h2">怎么用？三步就连上</h2>
           <p data-i18n="how.sub">不用注册繁琐的账号，两台设备装好软件就能直接配对。</p>
         </div>
 
-        <div class="cards-3">
+        <div class="cards-3" data-reveal>
           <div class="soft-card">
             <div class="step-number">1</div>
             <h3 data-i18n="how.s1_h3">在被控设备上开启「允许控制」</h3>
@@ -1002,7 +1036,7 @@
          ====================================================================== -->
     <section class="section" id="download">
       <div class="container">
-        <div class="sec-head">
+        <div class="sec-head" data-reveal>
           <h2 data-i18n="dl.h2">免费下载 OpenUU</h2>
           <p><span data-i18n="dl.sub_prefix">系统已自动为你标出适合当前设备的安装包（最新版本 </span><span data-ver>v0.10.7</span><span data-i18n="dl.sub_suffix">，全部原生客户端均内置 10 种语言）。</span></p>
         </div>
@@ -1036,7 +1070,7 @@
           </button>
         </div>
 
-        <div class="dl-grid">
+        <div class="dl-grid" data-reveal>
           <!-- macOS -->
           <div class="dl-box recommended" data-os="macos">
             <div>
@@ -1183,7 +1217,138 @@
               下载安装包 (.ipa)
             </a>
           </div>
+
+          <!-- HarmonyOS NEXT (PC / Tablet / Phone) -->
+          <div class="dl-box dl-box-harmony" data-os="harmonyos">
+            <div>
+              <div class="dl-top">
+                <span class="dl-title">
+                  <span data-i18n="dl.hm_title">鸿蒙 PC / 平板 / 手机</span>
+                  <em class="new-pill" data-i18n="plat.new">新</em>
+                </span>
+                <span class="rec-tag" hidden data-i18n="dl.rec">适合当前设备</span>
+              </div>
+              <p class="dl-desc" data-i18n="dl.hm_desc">
+                HarmonyOS NEXT 原生控制端，远控 Mac、Windows、Linux 电脑。华为应用市场公测中，也可扫码或下载未签名 .hap 安装。
+              </p>
+            </div>
+            <div class="dl-actions-col">
+              <a
+                data-dl-link="harmonyos"
+                href="https://appgallery.huawei.com/link/invite-test-wap?taskId=c812d2fd297d97f20f4c0e4fe59a6d2c"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary"
+                data-i18n="dl.hm_btn"
+              >
+                加入华为应用市场公测 ↗
+              </a>
+              <a href="#harmonyos" class="dl-alt-link" data-i18n="dl.hm_more">查看全部 3 种安装方式 ›</a>
+            </div>
+          </div>
         </div>
+
+        <!-- HarmonyOS NEXT: three live install paths -->
+        <section class="hm-panel" id="harmonyos" aria-labelledby="hm-title" data-reveal>
+          <div class="hm-head">
+            <div class="hm-head-copy">
+              <span class="hm-eyebrow">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7.5 14.5a5 5 0 0 0 9 0"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/></svg>
+                <span data-i18n="hm.eyebrow">HarmonyOS NEXT · 原生控制端</span>
+              </span>
+              <h3 id="hm-title" data-i18n="hm.h3">鸿蒙 PC / 平板 / 手机，三种方式任选安装</h3>
+              <p data-i18n="hm.sub">原生鸿蒙控制端，随时远控家里或公司的 Mac、Windows、Linux 电脑。推荐通过华为应用市场公测安装。</p>
+            </div>
+            <ul class="hm-devices" aria-hidden="true">
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                <span data-i18n="hm.dev_pc">鸿蒙 PC</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+                <span data-i18n="hm.dev_tablet">平板</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+                <span data-i18n="hm.dev_phone">手机</span>
+              </li>
+            </ul>
+          </div>
+
+          <ol class="hm-options">
+            <!-- Option 1: AppGallery open beta (recommended) -->
+            <li class="hm-opt hm-opt-primary">
+              <div class="hm-opt-top">
+                <span class="hm-step" aria-hidden="true">1</span>
+                <span class="hm-opt-tag" data-i18n="hm.o1_tag">方案一 · 推荐</span>
+              </div>
+              <h4 data-i18n="hm.o1_h">华为应用市场公开测试</h4>
+              <p data-i18n="hm.o1_p">鸿蒙 PC / 平板 / 手机点击即直达 AppGallery 公测页，免开发者模式一键安装（正式上架版审核中）。</p>
+              <div class="hm-opt-actions">
+                <a
+                  href="https://appgallery.huawei.com/link/invite-test-wap?taskId=c812d2fd297d97f20f4c0e4fe59a6d2c"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-accent"
+                >
+                  <span data-i18n="hm.o1_btn">打开 AppGallery 公测页</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><polyline points="8 7 17 7 17 16"/></svg>
+                </a>
+                <span class="hm-opt-note" data-i18n="hm.o1_note">邀请链接直达 · 无需开发者模式</span>
+              </div>
+            </li>
+
+            <!-- Option 2: Scan the QR code -->
+            <li class="hm-opt hm-opt-qr">
+              <div class="hm-opt-top">
+                <span class="hm-step" aria-hidden="true">2</span>
+                <span class="hm-opt-tag" data-i18n="hm.o2_tag">方案二 · 扫码</span>
+              </div>
+              <h4 data-i18n="hm.o2_h">扫码加入公测</h4>
+              <p data-i18n="hm.o2_p">用鸿蒙手机或平板的相机 / 扫一扫识别下方二维码，即可打开同一公测页。</p>
+              <a
+                class="hm-qr"
+                href="https://appgallery.huawei.com/link/invite-test-wap?taskId=c812d2fd297d97f20f4c0e4fe59a6d2c"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n-title="hm.o2_title"
+                title="已在手机上浏览？点二维码直接打开公测页"
+              >
+                <img
+                  src="/assets/harmonyos-beta-qr.png?v=20261211-1"
+                  width="600"
+                  height="600"
+                  alt="OpenUU 鸿蒙版华为应用市场公测二维码"
+                  data-i18n-alt="hm.o2_alt"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <span class="hm-opt-note" data-i18n="hm.o2_note">已在手机上浏览？直接点二维码也能打开</span>
+            </li>
+
+            <!-- Option 3: Unsigned .hap for developers -->
+            <li class="hm-opt hm-opt-dev">
+              <div class="hm-opt-top">
+                <span class="hm-step" aria-hidden="true">3</span>
+                <span class="hm-opt-tag" data-i18n="hm.o3_tag">方案三 · 开发者 / 极客</span>
+              </div>
+              <h4 data-i18n="hm.o3_h">未签名 .hap 自签包</h4>
+              <p data-i18n="hm.o3_p">无受限 ACL 权限，支持使用自己的华为开发者调试证书改包名自签安装。</p>
+              <div class="hm-opt-actions">
+                <a
+                  href="/v1/r2/v0.11.0/OpenUU-v0.11.0-HarmonyOS-unsigned-arm64.hap"
+                  download="OpenUU-v0.11.0-HarmonyOS-unsigned-arm64.hap"
+                  class="btn btn-secondary"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>
+                  <span data-i18n="hm.o3_btn">下载未签名 .hap</span>
+                </a>
+                <span class="hm-meta"><code>v0.11.0 · arm64 · 25 MB</code></span>
+              </div>
+            </li>
+          </ol>
+        </section>
 
         <!-- Web Client (full-width banner card) -->
         <div class="dl-box dl-web" data-os="web">
@@ -1230,11 +1395,11 @@
          ====================================================================== -->
     <section class="section section-alt" id="faq">
       <div class="container">
-        <div class="sec-head">
+        <div class="sec-head" data-reveal>
           <h2 data-i18n="faq.h2">常见问题</h2>
         </div>
 
-        <div class="faq-wrap">
+        <div class="faq-wrap" data-reveal>
           <details class="faq-item" open>
             <summary>
               <span data-i18n="faq.q1">Mac / Windows 第一次打开弹出系统安全提醒怎么办？</span>
@@ -1325,7 +1490,7 @@
         </div>
 
         <!-- Open source / self-host block -->
-        <div class="oss-cta-card">
+        <div class="oss-cta-card" data-reveal>
           <div class="oss-cta-copy">
             <div class="oss-cta-title">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -1384,7 +1549,7 @@
     </div>
   </footer>
 
-  <script src="/i18n.js?v=20261209-2" defer></script>
-  <script src="/app.js?v=20261209-2" defer></script>
+  <script src="/i18n.js?v=20261211-1" defer></script>
+  <script src="/app.js?v=20261211-1" defer></script>
 </body>
 </html>
