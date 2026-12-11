@@ -4,9 +4,19 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
-## [v0.10.9-exp.4] - 2026-12-11
+## [v0.10.9-exp.5] - 2026-12-11
 
 ### English
+
+#### 🐧 Fix Linux GTK4 Keyboard Input Swallowed by IME & Add Live "Raw Keys" Mode (#49)
+- **Explicit `KeyInputRouter` + `GtkIMMulticontext` Priority Routing (`key_router.rs`, `proxy_window.rs`, `keycode.rs`, `live_e2e.rs`)**:
+  - Removed `EventControllerKey::set_im_context(Some(&im_ctx))` — which caused GTK4 (`GtkIMContextSimple` / Wayland `text-input-v3`) to consume single-character ASCII keystrokes before `key-pressed` while `connect_commit` discarded 1-char ASCII commits — and replaced it with a re-entrancy-safe `KeyInputRouter` that orchestrates `im_ctx.filter_keypress` explicitly.
+  - Forwarded **all** non-control `GtkIMContext` commits (including single-character printable ASCII, spaces, dead-key accents, Compose sequences, emoji, and CJK text) via `TextCommitEvent`, with automatic hardware `KeyEvent` fallback whenever an IM backend leaves a printable key unconsumed (zero dropped characters, zero duplicates).
+  - Outside active IME preedit, routed modifier shortcuts (`Ctrl` / `Alt` / `Super`, preserving `Ctrl -> ⌘ Command` on macOS Hosts and preventing GTK from hijacking `Ctrl+Shift+U`) and non-text control / navigation / function keys (`Enter`, `KP_Enter`, `Tab`, `Backspace`, `Delete`, `Esc`, `Arrows`, `Home/End/PageUp/PageDown`, `F1..F19`) directly as hardware `KeyEvent`s with accurate `is_repeat` tracking; inside active CJK preedit (`connect_preedit_*`), kept `1..9`, `Space`, `Backspace`, `Enter`, `Esc`, and `Arrows` isolated to local candidate selection.
+  - Eliminated orphan `KeyUp` events after IME-consumed keystrokes by emitting remote `is_down = false` strictly for tracked physical `KeyDown` presses, preserved `Shift`-tap Chinese/English toggling in `Fcitx5` / `IBus` without emitting standalone modifier keycodes, wired Wayland/X11 `im_ctx.focus_in()` / `reset()` / `focus_out()` and click-following `set_cursor_location(...)` candidate positioning, and flushed new local clipboard content right before `Ctrl+V` / `⌘V`.
+- **Live "Raw Keys" Hardware Keycode Mode & Locked Cargo Build Sync (`proxy_window.rs`, `models.rs`, `main_window.rs`, `bump-version.sh`, `Cargo.lock`)**:
+  - Added a **"Raw Keys"** (`直通键盘`) toggle in the `ProxyWindow` headerbar, a persistent **Keyboard Input** setting in Preferences, and `OPENUU_KEYBOARD_MODE=raw|ime` (`OPENUU_KEYBOARD_NO_IME=1`) environment overrides for pure `evdev -> CGKeyCode` pass-through (driving the remote OS's own IME or holding `WASD` in games).
+  - Synced local workspace package versions inside `Cargo.lock` and `crates/openuu-linux/Cargo.lock` in `bump-version.sh` so `cargo build --locked` succeeds out of the box on tagged releases.
 
 #### 📌 Fix Windows App-Bar Scrollbar & Resizable Drawer Snap-Back + Lift Android 32-App Limit (#39)
 - **Persistent `ScrollViewer` & Signature-Diffed Panel Updates on Windows (`MainWindow.xaml.cs`, `RemotePeerSession.cs`)**:
@@ -39,6 +49,16 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
   - Extracted exact per-frame logical dimensions (`reportedWidth / 2`, `reportedHeight / 2`) directly from the 23-byte OpenUU `VideoFrame` header across main workbench, pop-out, and PiP windows so pointer coordinates map accurately even when dynamic stream quality scales a 125%/150% DPI Host frame.
 
 ### 简体中文
+
+#### 🐧 修复 Linux GTK4 客户端物理键盘输入被 IME 拦截失效问题，并新增「直通键盘」实时切换 (#49)
+- **`KeyInputRouter` + `GtkIMMulticontext` 显式优先级路由与状态机（`key_router.rs`, `proxy_window.rs`, `keycode.rs`, `live_e2e.rs`）**：
+  - 移除原先 `EventControllerKey::set_im_context(Some(&im_ctx))` 的黑盒自动绑定（此前 GTK4 `GtkIMContextSimple` / Wayland `text-input-v3` 会在触发 `key-pressed` 前提前消费所有单字符英文/数字按键，而 `connect_commit` 又过滤丢弃了单字符 ASCII，导致普通物理键盘打字失效），改用无重入借用冲突的 `KeyInputRouter` 显式编排按键分流。
+  - 放开所有非控制字符的 `GtkIMContext` 提交（完整保留单字符英文/数字/空格/标点、欧洲死键重音、Compose 序列、Emoji 与中文词组）并通过 `TextCommitEvent` 上屏；若特定精简环境下输入法未消费该按键，则自动无损回退至物理 `KeyEvent`（既不漏字也不重字）。
+  - 非组词状态下，带 `Ctrl` / `Alt` / `Super` 的快捷键（含控制 macOS 时的 `Ctrl -> ⌘ Command` 映射，并彻底避免 `Ctrl+Shift+U` 被 GTK 十六进制输入模式劫持）及非文本控制键（`Enter`, `KP_Enter`, `Tab`, `Backspace`, `Delete`, `Esc`, 方向键, `Home/End/PageUp/PageDown`, `F1..F19`）直接发送物理 `KeyEvent` 并准确标记长按连发 `is_repeat`；处于中文拼音组词预编辑（`is_preediting`）期间，`1..9`、`Space`、`Backspace`、`Enter`、`Esc` 与方向键严格交由本地输入法选词与改拼音，绝不穿透误删或误提交远端内容。
+  - 彻底根除输入法消费按键后的孤立 `KeyUp`（仅对已在 `active_keys` 登记的物理按下按键配对发送抬起事件并回放按下时的修饰位）；保留 Fcitx5 / IBus 单按 `Shift` 切换中英文能力且不向远端乱发孤立修饰键；补齐 Wayland/X11 `im_ctx.focus_in()` / `reset()` / `focus_out()` 焦点同步、候选框跟随鼠标点击位置（`set_cursor_location`）以及 `Ctrl+V` / `⌘V` 粘贴前即时剪贴板刷新。
+- **远控窗口顶栏「直通键盘」实时切换与 `--locked` 锁文件同步（`proxy_window.rs`, `models.rs`, `main_window.rs`, `bump-version.sh`, `Cargo.lock`）**：
+  - 在远控窗口顶栏新增 **「直通键盘」**（`Raw Keys`）一键切换按钮、在主界面「设置」中新增 **「远控键盘模式」** 持久化选项，并兼容 `OPENUU_KEYBOARD_MODE=raw|ime`（及 `OPENUU_KEYBOARD_NO_IME=1`）环境变量，开启后绕过本地输入法直通物理扫描码（适配直接使用远端系统原生输入法或游戏长按 `WASD`）。
+  - 在 `bump-version.sh` 中同步更新 `Cargo.lock` 与 `crates/openuu-linux/Cargo.lock` 内的本地 workspace 包版本标签，确保源码标签下执行 `cargo build --locked` 开箱即过。
 
 #### 📌 修复 Windows 应用栏滚动条与底部工作区抽屉自动弹回问题，并放开 Android 被控端 32 个应用数量上限 (#39)
 - **Windows 客户端 `ScrollViewer` 实例复用与按需增量刷新（`MainWindow.xaml.cs`, `RemotePeerSession.cs`）**：

@@ -280,3 +280,210 @@ fn wayland_gnome_bridge_dbus_contract_e2e() {
         ]
     );
 }
+
+#[test]
+fn live_gtk4_im_multicontext_keyboard_routing_issue_49_e2e() {
+    if std::env::var("OPENUU_RUN_LIVE_X11_E2E").unwrap_or_default() != "1" {
+        eprintln!("Skipping live_gtk4_im_multicontext_keyboard_routing_issue_49_e2e (set OPENUU_RUN_LIVE_X11_E2E=1)");
+        return;
+    }
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gtk4::gdk;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use openuu_linux::client::key_router::{
+        KeyInputRouter, KeyPressPlan, KeyReleasePlan, KeyWireEvent, LocalModifierState,
+    };
+    use openuu_linux::keycode::{MOD_CMD, MOD_CTRL};
+    use openuu_linux::models::KeyboardInputMode;
+
+    gtk4::init().expect("gtk4::init on live Xvfb display");
+
+    let win = gtk4::Window::builder()
+        .title("OpenUU-GTK4-Issue49-E2E")
+        .default_width(420)
+        .default_height(300)
+        .build();
+    let overlay = gtk4::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
+    overlay.set_focusable(true);
+    win.set_child(Some(&overlay));
+
+    let im_ctx = gtk4::IMMulticontext::new();
+    im_ctx.set_client_widget(Some(&overlay));
+
+    let router = Rc::new(RefCell::new(KeyInputRouter::new(
+        KeyboardInputMode::SmartIme,
+    )));
+    let commits: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let key_events: Rc<RefCell<Vec<KeyWireEvent>>> = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let r = router.clone();
+        let c = commits.clone();
+        im_ctx.connect_commit(move |_, text| {
+            if let Some(clean) = r.borrow().sanitize_ime_commit(text) {
+                c.borrow_mut().push(clean);
+            }
+        });
+    }
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let r = router.clone();
+        let im = im_ctx.clone();
+        let ke = key_events.clone();
+        key_ctrl.connect_key_pressed(move |ctrl, _keyval, keycode, state| {
+            let local_mods = LocalModifierState {
+                shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+                ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
+                alt: state.contains(gdk::ModifierType::ALT_MASK),
+                super_meta: state.contains(gdk::ModifierType::SUPER_MASK)
+                    || state.contains(gdk::ModifierType::META_MASK),
+            };
+            // Simulate controlling a macOS Host (`map_ctrl_to_mac_cmd = true`)
+            let plan = r.borrow_mut().begin_key_press(777, keycode, local_mods, true);
+            match plan {
+                KeyPressPlan::Ignore => {}
+                KeyPressPlan::SendPhysical(evts) => ke.borrow_mut().extend(evts),
+                KeyPressPlan::FilterViaIme { fallback_candidate } => {
+                    let consumed = ctrl
+                        .current_event()
+                        .is_some_and(|ev| im.filter_keypress(&ev));
+                    if !consumed {
+                        if let Some(cand) = fallback_candidate {
+                            let evts = r.borrow_mut().complete_unconsumed_ime_press(keycode, cand);
+                            ke.borrow_mut().extend(evts);
+                        }
+                    }
+                }
+            }
+            glib::Propagation::Stop
+        });
+    }
+    {
+        let r = router.clone();
+        let im = im_ctx.clone();
+        let ke = key_events.clone();
+        key_ctrl.connect_key_released(move |ctrl, _keyval, keycode, _state| {
+            match r.borrow_mut().begin_key_release(keycode) {
+                KeyReleasePlan::Ignore => {}
+                KeyReleasePlan::SendPhysical(evt) => ke.borrow_mut().push(evt),
+                KeyReleasePlan::FilterViaIme => {
+                    if let Some(ev) = ctrl.current_event() {
+                        let _ = im.filter_keypress(&ev);
+                    }
+                }
+            }
+        });
+    }
+    overlay.add_controller(key_ctrl);
+
+    win.present();
+    overlay.grab_focus();
+    im_ctx.focus_in();
+
+    let pump_gtk = |ms: u64| {
+        let ctx = glib::MainContext::default();
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            while ctx.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    pump_gtk(250);
+
+    // Focus our real GTK4 window in X11 and inject real XTest hardware keystrokes!
+    let x11 = X11HostBackend::connect().expect("connect X11HostBackend");
+    let wins = x11.list_windows(&HashSet::new()).expect("list X11 windows");
+    let gtk_xid = wins
+        .iter()
+        .find(|w| w.title.contains("OpenUU-GTK4-Issue49-E2E"))
+        .map(|w| w.window_id)
+        .expect("locate live GTK4 window on X11");
+    x11.focus_and_unminimize_window(gtk_xid);
+    if let Some((rx, ry)) = x11.window_point_to_root(gtk_xid, 100.0, 100.0) {
+        x11.inject_mouse(rx, ry, 1, 0);
+        x11.inject_mouse(rx, ry, 2, 0);
+    }
+    pump_gtk(150);
+
+    // 1. Type ordinary physical ASCII keys: 'a' (cg=0), 'b' (cg=11), '1' (cg=18), Space (cg=49)
+    for cg in [0u32, 11, 18, 49] {
+        x11.inject_key(cg, true, 0);
+        pump_gtk(30);
+        x11.inject_key(cg, false, 0);
+        pump_gtk(30);
+    }
+
+    // 2. Press physical Ctrl+C (`MOD_CTRL` on Linux X11 -> mapped to `MOD_CMD` for remote macOS!)
+    x11.inject_key(8, true, MOD_CTRL);
+    pump_gtk(30);
+    x11.inject_key(8, false, MOD_CTRL);
+    pump_gtk(30);
+
+    // 3. Press physical Enter (`cg=36`)
+    x11.inject_key(36, true, 0);
+    pump_gtk(30);
+    x11.inject_key(36, false, 0);
+    pump_gtk(80);
+
+    let committed_str: String = commits.borrow().concat();
+    let recorded_keys = key_events.borrow().clone();
+
+    eprintln!(
+        "[E2E-Issue49] Real GTK4 IMMulticontext commits='{}', physical_key_events={:?}",
+        committed_str, recorded_keys
+    );
+
+    // Depending on active GTK IM backend, each printable key is either committed once via IMMulticontext
+    // (the standard GTK4 path that triggered #49) or, if unconsumed, forwarded once as Down+Up — NEVER lost or duplicated!
+    assert_eq!(
+        committed_str, "ab1 ",
+        "GTK4 IMMulticontext must commit all single-character ASCII keys ('ab1 ')"
+    );
+    assert_eq!(
+        recorded_keys,
+        vec![
+            KeyWireEvent {
+                window_id: 777,
+                cg_keycode: 8,
+                is_down: true,
+                is_repeat: false,
+                modifiers: MOD_CMD,
+            },
+            KeyWireEvent {
+                window_id: 777,
+                cg_keycode: 8,
+                is_down: false,
+                is_repeat: false,
+                modifiers: MOD_CMD,
+            },
+            KeyWireEvent {
+                window_id: 777,
+                cg_keycode: 36,
+                is_down: true,
+                is_repeat: false,
+                modifiers: 0,
+            },
+            KeyWireEvent {
+                window_id: 777,
+                cg_keycode: 36,
+                is_down: false,
+                is_repeat: false,
+                modifiers: 0,
+            },
+        ],
+        "Only Ctrl+C (-> Cmd+C) and Enter may emit physical KeyEvents; zero duplicate ASCII keys and zero orphan KeyUps!"
+    );
+
+    im_ctx.reset();
+    im_ctx.focus_out();
+    im_ctx.set_client_widget(None::<&gtk4::Widget>);
+    win.close();
+    pump_gtk(50);
+}

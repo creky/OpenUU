@@ -69,13 +69,20 @@ def replace_in(rel_path: str, replacements: list[tuple[str, str]]) -> None:
         p.write_text(txt, encoding="utf-8")
         print(f"    updated {rel_path}")
 
-# 1. Cargo workspace & standalone Linux workspace
+# 1. Cargo workspace & standalone Linux workspace (+ lockfile local package entries for --locked builds)
 replace_in("Cargo.toml", [
     (r'(^\[workspace\.package\][\s\S]*?^version\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")', rf'\g<1>{ver}\2'),
 ])
 replace_in("crates/openuu-linux/Cargo.toml", [
     (r'(^name\s*=\s*"openuu-linux"\s*^version\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")', rf'\g<1>{ver}\2'),
 ])
+for lock_rel in ["Cargo.lock", "crates/openuu-linux/Cargo.lock"]:
+    replace_in(lock_rel, [
+        (
+            r'(^\[\[package\]\]\nname\s*=\s*"openuu-(?:core|cli|relay|web|linux)"\nversion\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")',
+            rf'\g<1>{ver}\2',
+        ),
+    ])
 replace_in("crates/openuu-linux/src/bridge.rs", [
     (r'(pub\s+const\s+PRERELEASE_TAG:\s*&\'static\s+str\s*=\s*")[^"]*(";)', rf'\g<1>{pre_tag}\2'),
 ])

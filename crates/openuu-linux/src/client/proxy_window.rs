@@ -20,13 +20,14 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::client::clipboard::ClipboardSyncManager;
+use crate::client::key_router::{
+    KeyInputRouter, KeyPressPlan, KeyReleasePlan, KeyWireEvent, LocalModifierState,
+};
 use crate::client::session::{RemotePeerSession, SessionUiEvent};
 use crate::i18n::tr;
-use crate::keycode::{
-    build_client_modifiers, is_modifier_evdev, x11_keycode_to_cg_keycode, MOD_CMD, MOD_CTRL,
-};
+use crate::keycode::{build_client_modifiers, MOD_CMD, MOD_CTRL};
 use crate::models::{
-    LinuxPrefs, RemoteAppSummary, WindowTopologyItem, FULL_DESKTOP_WINDOW_ID,
+    KeyboardInputMode, LinuxPrefs, RemoteAppSummary, WindowTopologyItem, FULL_DESKTOP_WINDOW_ID,
 };
 
 struct ChildOverlayEntry {
@@ -42,6 +43,10 @@ struct ActiveProxyWindow {
     telemetry_label: gtk4::Label,
     host_screen_btn: gtk4::ToggleButton,
     updating_screen_btn: Rc<Cell<bool>>,
+    raw_kb_btn: gtk4::ToggleButton,
+    updating_kb_btn: Rc<Cell<bool>>,
+    key_router: Rc<RefCell<KeyInputRouter>>,
+    im_ctx: gtk4::IMMulticontext,
     logical_size: Rc<Cell<(f32, f32)>>,
     suppress_resize_until_ms: Rc<Cell<i64>>,
     child_overlays: Rc<RefCell<HashMap<u32, ChildOverlayEntry>>>,
@@ -328,15 +333,7 @@ impl SessionWindowController {
             SessionUiEvent::Disconnected(reason) => {
                 self.status_banner
                     .set_text(&format!("{}: {reason}", tr("连接已断开", "Disconnected")));
-                let wins: Vec<gtk4::Window> = self
-                    .proxy_windows
-                    .borrow_mut()
-                    .drain()
-                    .map(|(_, w)| w.gtk_win)
-                    .collect();
-                for w in wins {
-                    w.close();
-                }
+                self.shutdown_proxy_windows(false);
             }
         }
     }
@@ -596,6 +593,7 @@ impl SessionWindowController {
             tr("画质: 省流", "Quality: Saver"),
         ];
         let quality_dd = gtk4::DropDown::from_strings(&quality_labels);
+        quality_dd.set_focus_on_click(false);
         quality_dd.set_selected(self.prefs.borrow().quality_mode.min(4));
         {
             let sess = self.session.clone();
@@ -604,12 +602,25 @@ impl SessionWindowController {
             });
         }
 
+        let init_kb_mode = self.prefs.borrow().effective_keyboard_mode();
+        let raw_kb_btn = gtk4::ToggleButton::with_label(tr("直通键盘", "Raw Keys"));
+        raw_kb_btn.set_focus_on_click(false);
+        raw_kb_btn.set_active(init_kb_mode == KeyboardInputMode::RawHardware);
+        raw_kb_btn.set_tooltip_text(Some(tr(
+            "默认关闭（智能本地输入法，支持中英文打字与死键）；开启后绕过本地输入法直通物理扫描码（适配远端输入法或游戏长按 WASD）",
+            "Off: Smart Local IME (ASCII, CJK & dead keys). On: Raw physical keycodes (remote OS IME or gaming key-hold)",
+        )));
+        let updating_kb_btn = Rc::new(Cell::new(false));
+
         let audio_btn = gtk4::ToggleButton::with_label(tr("远程声音", "Audio"));
+        audio_btn.set_focus_on_click(false);
         audio_btn.set_active(self.session.audio_preferences().0);
         let mute_host_btn = gtk4::ToggleButton::with_label(tr("受控静音", "Mute Host"));
+        mute_host_btn.set_focus_on_click(false);
         mute_host_btn.set_active(self.session.audio_preferences().1);
 
         let host_screen_btn = gtk4::ToggleButton::with_label(tr("受控熄屏", "Screen Off"));
+        host_screen_btn.set_focus_on_click(false);
         host_screen_btn.set_visible(false);
         let updating_screen_btn = Rc::new(Cell::new(false));
         {
@@ -637,6 +648,7 @@ impl SessionWindowController {
         }
 
         let kf_btn = gtk4::Button::with_label(tr("刷新画面", "Refresh"));
+        kf_btn.set_focus_on_click(false);
         {
             let br = self.session.bridge().clone();
             kf_btn.connect_clicked(move |_| {
@@ -645,6 +657,7 @@ impl SessionWindowController {
         }
 
         let fs_btn = gtk4::Button::with_label(tr("全屏", "Fullscreen"));
+        fs_btn.set_focus_on_click(false);
         {
             let win_weak = gtk_win.downgrade();
             fs_btn.connect_clicked(move |_| {
@@ -664,6 +677,7 @@ impl SessionWindowController {
         header.pack_end(&host_screen_btn);
         header.pack_end(&mute_host_btn);
         header.pack_end(&audio_btn);
+        header.pack_end(&raw_kb_btn);
         header.pack_end(&quality_dd);
         gtk_win.set_titlebar(Some(&header));
 
@@ -689,11 +703,35 @@ impl SessionWindowController {
         let suppress_resize_until_ms = Rc::new(Cell::new(glib::monotonic_time() / 1000 + 800));
         let child_overlays: Rc<RefCell<HashMap<u32, ChildOverlayEntry>>> =
             Rc::new(RefCell::new(HashMap::new()));
+        let key_router = Rc::new(RefCell::new(KeyInputRouter::new(init_kb_mode)));
+        let im_ctx = gtk4::IMMulticontext::new();
+        im_ctx.set_client_widget(Some(&overlay));
+
+        {
+            let c = self.clone();
+            let guard_flag = updating_kb_btn.clone();
+            let ov_weak = overlay.downgrade();
+            raw_kb_btn.connect_toggled(move |btn| {
+                if !guard_flag.get() {
+                    let mode = if btn.is_active() {
+                        KeyboardInputMode::RawHardware
+                    } else {
+                        KeyboardInputMode::SmartIme
+                    };
+                    c.apply_keyboard_mode(mode);
+                    if let Some(ov) = ov_weak.upgrade() {
+                        ov.grab_focus();
+                    }
+                }
+            });
+        }
 
         self.attach_input_controllers(
             window_id,
             &overlay,
             &main_picture,
+            &im_ctx,
+            key_router.clone(),
             logical_size.clone(),
             child_overlays.clone(),
         );
@@ -770,7 +808,16 @@ impl SessionWindowController {
         {
             let c = self.clone();
             gtk_win.connect_close_request(move |_| {
-                c.proxy_windows.borrow_mut().remove(&window_id);
+                if let Some(removed) = c.proxy_windows.borrow_mut().remove(&window_id) {
+                    let released = removed.key_router.borrow_mut().on_focus_lost();
+                    let br = c.session.bridge();
+                    for evt in released {
+                        dispatch_key_wire_event(br, evt);
+                    }
+                    removed.im_ctx.reset();
+                    removed.im_ctx.focus_out();
+                    removed.im_ctx.set_client_widget(None::<&gtk4::Widget>);
+                }
                 c.session.stop_window(window_id);
                 glib::Propagation::Proceed
             });
@@ -786,6 +833,10 @@ impl SessionWindowController {
                 telemetry_label,
                 host_screen_btn,
                 updating_screen_btn,
+                raw_kb_btn,
+                updating_kb_btn,
+                key_router,
+                im_ctx,
                 logical_size,
                 suppress_resize_until_ms,
                 child_overlays,
@@ -796,15 +847,58 @@ impl SessionWindowController {
         overlay.grab_focus();
     }
 
+    fn apply_keyboard_mode(&self, mode: KeyboardInputMode) {
+        self.prefs.borrow_mut().keyboard_mode = mode;
+        self.prefs.borrow().save();
+
+        let br = self.session.bridge();
+        let is_raw = mode == KeyboardInputMode::RawHardware;
+        for pw in self.proxy_windows.borrow().values() {
+            let released = pw.key_router.borrow_mut().set_mode(mode);
+            for evt in released {
+                dispatch_key_wire_event(br, evt);
+            }
+            pw.im_ctx.reset();
+            if is_raw {
+                pw.im_ctx.focus_out();
+            } else if pw.gtk_win.is_active() {
+                pw.im_ctx.focus_in();
+            }
+            pw.updating_kb_btn.set(true);
+            pw.raw_kb_btn.set_active(is_raw);
+            pw.updating_kb_btn.set(false);
+        }
+    }
+
     fn attach_input_controllers(
         self: &Rc<Self>,
         main_window_id: u32,
         overlay: &gtk4::Overlay,
         picture: &gtk4::Picture,
+        im_ctx: &gtk4::IMMulticontext,
+        key_router: Rc<RefCell<KeyInputRouter>>,
         logical_size: Rc<Cell<(f32, f32)>>,
         child_overlays: Rc<RefCell<HashMap<u32, ChildOverlayEntry>>>,
     ) {
         let active_button_down = Rc::new(Cell::new(None::<u32>));
+        let active_target_wid = Rc::new(Cell::new(main_window_id));
+
+        let resolve_kbd_wid = {
+            let target_cell = active_target_wid.clone();
+            let children = child_overlays.clone();
+            move || -> u32 {
+                let candidate = target_cell.get();
+                if candidate != main_window_id {
+                    if let Some(entry) = children.borrow().get(&candidate) {
+                        if entry.item.kind != 2 {
+                            return candidate;
+                        }
+                    }
+                    target_cell.set(main_window_id);
+                }
+                main_window_id
+            }
+        };
 
         // Helper mapping widget (wx, wy) -> target `(window_id, remote_x, remote_y)`, hit-testing popups first!
         let map_point = {
@@ -870,6 +964,9 @@ impl SessionWindowController {
             let mp = map_point.clone();
             let btn_state = active_button_down.clone();
             let ov_weak = overlay.downgrade();
+            let target_cell = active_target_wid;
+            let children = child_overlays;
+            let im = im_ctx.clone();
             click.connect_pressed(move |gest, n_press, x, y| {
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.grab_focus();
@@ -881,6 +978,20 @@ impl SessionWindowController {
                 };
                 btn_state.set(Some(wire_btn));
                 let (wid, rx, ry) = mp(x, y);
+                if wid == main_window_id {
+                    target_cell.set(main_window_id);
+                } else if let Some(entry) = children.borrow().get(&wid) {
+                    if entry.item.kind != 2 {
+                        target_cell.set(wid);
+                    }
+                }
+                // Position Fcitx5 / IBus / Wayland text-input candidate popup right below the clicked point
+                im.set_cursor_location(&gdk::Rectangle::new(
+                    x.round().max(0.0) as i32,
+                    y.round().max(0.0) as i32,
+                    1,
+                    18,
+                ));
                 let mods = gdk_mods_to_wire(gest.current_event_state(), false);
                 let _ = br.send_mouse_event(wid, rx, ry, 1, wire_btn, n_press as u32, mods);
             });
@@ -935,63 +1046,114 @@ impl SessionWindowController {
         }
         overlay.add_controller(scroll);
 
-        // 4. Local IME (`IMMulticontext`) + Physical Keyboard (`EventControllerKey`)
-        let im_ctx = gtk4::IMMulticontext::new();
-        im_ctx.set_client_widget(Some(overlay));
+        // 4. Explicit Keyboard + Local IME (`KeyInputRouter` + `IMMulticontext`)
+        // NOTE: Do NOT call `key_ctrl.set_im_context(Some(im_ctx))`! GTK4's built-in IM binding runs
+        // `filter_keypress` unconditionally before `key-pressed`, consuming single-character ASCII
+        // presses (#49) and hijacking shortcuts like `Ctrl+Shift+U`. Instead, `KeyInputRouter`
+        // orchestrates shortcuts/control keys vs `im_ctx.filter_keypress` explicitly without holding
+        // any `RefCell` borrow across synchronous GTK IM signals.
+        {
+            let router = key_router.clone();
+            im_ctx.connect_preedit_start(move |_| {
+                router.borrow_mut().set_preediting(true);
+            });
+        }
+        {
+            let router = key_router.clone();
+            im_ctx.connect_preedit_changed(move |ctx| {
+                let (preedit, _, _) = ctx.preedit_string();
+                router.borrow_mut().set_preediting(!preedit.is_empty());
+            });
+        }
+        {
+            let router = key_router.clone();
+            im_ctx.connect_preedit_end(move |_| {
+                router.borrow_mut().set_preediting(false);
+            });
+        }
         {
             let br = self.session.bridge().clone();
+            let router = key_router.clone();
+            let get_wid = resolve_kbd_wid.clone();
             im_ctx.connect_commit(move |_, text| {
-                // Only route multi-byte / composed CJK IME commits here; single ASCII chars go via hardware keycode
-                if !text.is_empty() && (!text.is_ascii() || text.chars().count() > 1) {
-                    let _ = br.send_text_commit(main_window_id, text);
+                let clean_opt = router.borrow().sanitize_ime_commit(text);
+                if let Some(clean) = clean_opt {
+                    let _ = br.send_text_commit(get_wid(), &clean);
                 }
             });
         }
 
         let key_ctrl = gtk4::EventControllerKey::new();
-        key_ctrl.set_im_context(Some(&im_ctx));
-        let active_keys: Rc<RefCell<HashMap<u32, (u32, u32)>>> = Rc::new(RefCell::new(HashMap::new()));
         {
             let br = self.session.bridge().clone();
             let sess = self.session.clone();
             let prefs = self.prefs.clone();
-            let active_keys = active_keys.clone();
-            key_ctrl.connect_key_pressed(move |_, _keyval, keycode, state| {
-                let evdev = keycode.saturating_sub(8) as u16;
-                if is_modifier_evdev(evdev) {
-                    return glib::Propagation::Stop;
-                }
-                let map_mac =
-                    prefs.borrow().map_ctrl_to_mac_cmd && sess.peer_os().eq_ignore_ascii_case("macos");
-                let mods = gdk_mods_to_wire(state, map_mac);
-                if let Some(cg) = x11_keycode_to_cg_keycode(keycode) {
-                    let final_mods =
-                        mods & (MOD_CMD | MOD_CTRL | crate::keycode::MOD_ALT | crate::keycode::MOD_SHIFT);
-                    active_keys.borrow_mut().insert(keycode, (cg, final_mods));
-                    let _ = br.send_key_event(main_window_id, cg, true, false, final_mods);
+            let clip = self.clipboard.clone();
+            let router = key_router.clone();
+            let im = im_ctx.clone();
+            let get_wid = resolve_kbd_wid;
+            key_ctrl.connect_key_pressed(move |ctrl, _keyval, keycode, state| {
+                let map_mac = prefs.borrow().map_ctrl_to_mac_cmd
+                    && sess.peer_os().eq_ignore_ascii_case("macos");
+                let target_wid = get_wid();
+                let plan = router.borrow_mut().begin_key_press(
+                    target_wid,
+                    keycode,
+                    gdk_to_local_mods(state),
+                    map_mac,
+                );
+
+                match plan {
+                    KeyPressPlan::Ignore => {}
+                    KeyPressPlan::SendPhysical(evts) => {
+                        for evt in evts {
+                            // Flush any brand-new local clipboard text/image right before forwarding Paste (Cmd+V / Ctrl+V)
+                            if evt.is_down
+                                && !evt.is_repeat
+                                && evt.cg_keycode == 9
+                                && (evt.modifiers & (MOD_CMD | MOD_CTRL)) != 0
+                                && prefs.borrow().clipboard_sync
+                            {
+                                clip.poll_and_push_local(br.clone());
+                            }
+                            dispatch_key_wire_event(&br, evt);
+                        }
+                    }
+                    KeyPressPlan::FilterViaIme { fallback_candidate } => {
+                        let consumed = ctrl
+                            .current_event()
+                            .is_some_and(|ev| im.filter_keypress(&ev));
+                        if !consumed {
+                            if let Some(cand) = fallback_candidate {
+                                let evts = router
+                                    .borrow_mut()
+                                    .complete_unconsumed_ime_press(keycode, cand);
+                                for evt in evts {
+                                    dispatch_key_wire_event(&br, evt);
+                                }
+                            }
+                        }
+                    }
                 }
                 glib::Propagation::Stop
             });
         }
         {
             let br = self.session.bridge().clone();
-            let sess = self.session.clone();
-            let prefs = self.prefs.clone();
-            let active_keys = active_keys.clone();
-            key_ctrl.connect_key_released(move |_, _keyval, keycode, state| {
-                let evdev = keycode.saturating_sub(8) as u16;
-                if is_modifier_evdev(evdev) {
-                    return;
-                }
-                if let Some((cg, down_mods)) = active_keys.borrow_mut().remove(&keycode) {
-                    let _ = br.send_key_event(main_window_id, cg, false, false, down_mods);
-                    return;
-                }
-                let map_mac =
-                    prefs.borrow().map_ctrl_to_mac_cmd && sess.peer_os().eq_ignore_ascii_case("macos");
-                let mods = gdk_mods_to_wire(state, map_mac);
-                if let Some(cg) = x11_keycode_to_cg_keycode(keycode) {
-                    let _ = br.send_key_event(main_window_id, cg, false, false, mods);
+            let router = key_router.clone();
+            let im = im_ctx.clone();
+            key_ctrl.connect_key_released(move |ctrl, _keyval, keycode, _state| {
+                let plan = router.borrow_mut().begin_key_release(keycode);
+                match plan {
+                    KeyReleasePlan::Ignore => {}
+                    KeyReleasePlan::SendPhysical(evt) => {
+                        dispatch_key_wire_event(&br, evt);
+                    }
+                    KeyReleasePlan::FilterViaIme => {
+                        if let Some(ev) = ctrl.current_event() {
+                            let _ = im.filter_keypress(&ev);
+                        }
+                    }
                 }
             });
         }
@@ -999,12 +1161,25 @@ impl SessionWindowController {
 
         let focus_ctrl = gtk4::EventControllerFocus::new();
         {
-            let br = self.session.bridge().clone();
-            focus_ctrl.connect_leave(move |_| {
-                let drained: Vec<(u32, u32)> = active_keys.borrow_mut().drain().map(|(_, v)| v).collect();
-                for (cg, down_mods) in drained {
-                    let _ = br.send_key_event(main_window_id, cg, false, false, down_mods);
+            let router = key_router.clone();
+            let im = im_ctx.clone();
+            focus_ctrl.connect_enter(move |_| {
+                if router.borrow().mode() == KeyboardInputMode::SmartIme {
+                    im.focus_in();
                 }
+            });
+        }
+        {
+            let br = self.session.bridge().clone();
+            let router = key_router;
+            let im = im_ctx.clone();
+            focus_ctrl.connect_leave(move |_| {
+                let drained = router.borrow_mut().on_focus_lost();
+                for evt in drained {
+                    dispatch_key_wire_event(&br, evt);
+                }
+                im.reset();
+                im.focus_out();
             });
         }
         overlay.add_controller(focus_ctrl);
@@ -1049,27 +1224,56 @@ impl SessionWindowController {
         }
     }
 
-    fn close_all(&self) {
-        self.session.disconnect();
-        let wins: Vec<gtk4::Window> = self
+    fn shutdown_proxy_windows(&self, flush_held_keys: bool) {
+        let drained: Vec<ActiveProxyWindow> = self
             .proxy_windows
             .borrow_mut()
             .drain()
-            .map(|(_, w)| w.gtk_win)
+            .map(|(_, w)| w)
             .collect();
-        for w in wins {
-            w.close();
+        let br = self.session.bridge();
+        for pw in drained {
+            let released = pw.key_router.borrow_mut().on_focus_lost();
+            if flush_held_keys {
+                for evt in released {
+                    dispatch_key_wire_event(br, evt);
+                }
+            }
+            pw.im_ctx.reset();
+            pw.im_ctx.focus_out();
+            pw.im_ctx.set_client_widget(None::<&gtk4::Widget>);
+            pw.gtk_win.close();
         }
+    }
+
+    fn close_all(&self) {
+        self.shutdown_proxy_windows(true);
+        self.session.disconnect();
         self.library_win.close();
     }
 }
 
+fn dispatch_key_wire_event(br: &crate::bridge::CoreBridge, evt: KeyWireEvent) {
+    let _ = br.send_key_event(
+        evt.window_id,
+        evt.cg_keycode,
+        evt.is_down,
+        evt.is_repeat,
+        evt.modifiers,
+    );
+}
+
+fn gdk_to_local_mods(state: gdk::ModifierType) -> LocalModifierState {
+    LocalModifierState {
+        shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+        ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
+        alt: state.contains(gdk::ModifierType::ALT_MASK),
+        super_meta: state.contains(gdk::ModifierType::SUPER_MASK)
+            || state.contains(gdk::ModifierType::META_MASK),
+    }
+}
+
 fn gdk_mods_to_wire(state: gdk::ModifierType, map_ctrl_to_mac_cmd: bool) -> u32 {
-    build_client_modifiers(
-        state.contains(gdk::ModifierType::SHIFT_MASK),
-        state.contains(gdk::ModifierType::CONTROL_MASK),
-        state.contains(gdk::ModifierType::ALT_MASK),
-        state.contains(gdk::ModifierType::SUPER_MASK) || state.contains(gdk::ModifierType::META_MASK),
-        map_ctrl_to_mac_cmd,
-    )
+    let m = gdk_to_local_mods(state);
+    build_client_modifiers(m.shift, m.ctrl, m.alt, m.super_meta, map_ctrl_to_mac_cmd)
 }

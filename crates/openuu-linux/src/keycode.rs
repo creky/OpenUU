@@ -168,6 +168,34 @@ pub fn is_modifier_evdev(evdev: u16) -> bool {
     matches!(evdev, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
 }
 
+/// Returns true if `evdev` is a local lock key (`CapsLock` = 58) whose state is already applied
+/// by local XKB/GDK in `SmartIme` mode and should not emit standalone remote `CGKeyCode 57` presses.
+pub fn is_lock_modifier_evdev(evdev: u16) -> bool {
+    evdev == 58
+}
+
+/// Returns true if wire `cg_keycode` is a non-text control, navigation, or function key
+/// (`Return`, `KP_Enter`, `KP_Clear/NumLock`, `Tab`, `Backspace`, `Forward Delete`, `Escape`,
+/// `Arrow keys`, `Home/End/PageUp/PageDown`, `F1..F19`).
+/// When not inside an active IME preedit composition, these keys bypass `GtkIMContext` and
+/// dispatch directly as hardware `KeyEvent`s (matching macOS & Windows OpenUU clients).
+pub fn is_non_text_control_cg_keycode(cg_keycode: u32) -> bool {
+    matches!(
+        cg_keycode,
+        36  // Return
+        | 76  // Keypad Enter
+        | 71  // Keypad Clear / NumLock
+        | 48  // Tab
+        | 51  // Backspace
+        | 117 // Forward Delete
+        | 53  // Escape
+        | 123 | 124 | 125 | 126 // Left, Right, Down, Up
+        | 115 | 119 | 116 | 121 // Home, End, PageUp, PageDown
+        | 122 | 120 | 99 | 118 | 96 | 97 | 98 | 100 | 101 | 109 | 103 | 111 // F1..F12
+        | 105 | 107 | 113 | 106 | 64 | 79 | 80 // F13..F19
+    )
+}
+
 /// Builds OpenUU wire modifier bitmask from active local modifiers (`shift, ctrl, alt, super_meta`).
 /// When `map_ctrl_to_mac_cmd` is true (e.g. controlling a macOS Host from Linux), `Ctrl` and `Super`
 /// swap roles so `Ctrl+C/V/Z/S/W` trigger macOS `⌘+C/V/Z/S/W` naturally.

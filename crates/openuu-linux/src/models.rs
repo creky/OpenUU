@@ -552,6 +552,39 @@ pub struct DeviceProbeResult {
     pub remote_name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyboardInputMode {
+    /// Routes shortcuts and non-text control keys as physical `KeyEvent`s while printable text,
+    /// dead keys, compose sequences, and CJK preedit commits flow through `GtkIMContext` -> `TextCommitEvent`
+    /// (with physical `KeyEvent` fallback if the IM context leaves a key press unhandled).
+    #[default]
+    SmartIme,
+    /// Bypasses local `GtkIMContext` completely and forwards raw hardware `evdev -> CGKeyCode`
+    /// `KeyDown` / `KeyRepeat` / `KeyUp` events (ideal for remote OS IME or gaming key-hold).
+    RawHardware,
+}
+
+impl KeyboardInputMode {
+    /// Parses optional environment overrides (`OPENUU_KEYBOARD_MODE=raw|ime` or `OPENUU_KEYBOARD_NO_IME=1`).
+    pub fn from_env_override() -> Option<Self> {
+        if let Ok(no_ime) = std::env::var("OPENUU_KEYBOARD_NO_IME") {
+            let v = no_ime.trim();
+            if v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes") {
+                return Some(Self::RawHardware);
+            }
+        }
+        if let Ok(mode) = std::env::var("OPENUU_KEYBOARD_MODE") {
+            match mode.trim().to_ascii_lowercase().as_str() {
+                "raw" | "hardware" | "physical" | "keycode" => return Some(Self::RawHardware),
+                "ime" | "smart" | "smart_ime" => return Some(Self::SmartIme),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinuxPrefs {
     #[serde(default)]
@@ -570,6 +603,8 @@ pub struct LinuxPrefs {
     pub dynamic_resolution: bool,
     #[serde(default = "default_true")]
     pub map_ctrl_to_mac_cmd: bool,
+    #[serde(default)]
+    pub keyboard_mode: KeyboardInputMode,
     #[serde(default = "default_true")]
     pub clipboard_sync: bool,
     #[serde(default)]
@@ -596,6 +631,7 @@ impl Default for LinuxPrefs {
             target_fps: 45,
             dynamic_resolution: true,
             map_ctrl_to_mac_cmd: true,
+            keyboard_mode: KeyboardInputMode::SmartIme,
             clipboard_sync: true,
             quality_mode: 0,
             update_channel: "stable".to_string(),
@@ -633,5 +669,9 @@ impl LinuxPrefs {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(path, json);
         }
+    }
+
+    pub fn effective_keyboard_mode(&self) -> KeyboardInputMode {
+        KeyboardInputMode::from_env_override().unwrap_or(self.keyboard_mode)
     }
 }

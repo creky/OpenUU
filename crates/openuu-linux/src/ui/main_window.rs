@@ -18,7 +18,10 @@ use crate::host::platform::{
     detect_host_environment, install_and_enable_gnome_extension, HostBackendKind,
 };
 use crate::i18n::{set_language, tr, AppLanguage};
-use crate::models::{app_config_dir, DeviceProbeQuery, DeviceProbeResult, LinuxPrefs, WanConfigModel};
+use crate::models::{
+    app_config_dir, DeviceProbeQuery, DeviceProbeResult, KeyboardInputMode, LinuxPrefs,
+    WanConfigModel,
+};
 use crate::ui::tray::{spawn_system_tray, TrayCommand};
 
 /// Trait allowing `MainWindow` to control the local Host coordinator cleanly.
@@ -704,13 +707,42 @@ impl MainWindow {
             });
         }
 
+        let kb_mode_dd = gtk4::DropDown::from_strings(&[
+            tr(
+                "智能本地输入法 (推荐，支持中英文与死键)",
+                "Smart Local IME (Recommended, ASCII, CJK & Dead Keys)",
+            ),
+            tr(
+                "纯物理按键直通 (适配远端输入法 / 游戏长按)",
+                "Raw Physical Keys (Remote OS IME / Gaming Key-Hold)",
+            ),
+        ]);
+        kb_mode_dd.set_selected(match self.prefs.borrow().keyboard_mode {
+            KeyboardInputMode::SmartIme => 0,
+            KeyboardInputMode::RawHardware => 1,
+        });
+        {
+            let prefs = self.prefs.clone();
+            kb_mode_dd.connect_selected_notify(move |dd| {
+                let mode = if dd.selected() == 1 {
+                    KeyboardInputMode::RawHardware
+                } else {
+                    KeyboardInputMode::SmartIme
+                };
+                prefs.borrow_mut().keyboard_mode = mode;
+                prefs.borrow().save();
+            });
+        }
+
         pref_grid.attach(&gtk4::Label::new(Some(tr("界面语言 (重启生效):", "Language:"))), 0, 0, 1, 1);
         pref_grid.attach(&lang_dd, 1, 0, 1, 1);
         pref_grid.attach(&gtk4::Label::new(Some(tr("受控端目标帧率:", "Host Target FPS:"))), 0, 1, 1, 1);
         pref_grid.attach(&fps_dd, 1, 1, 1, 1);
-        pref_grid.attach(&dyn_res_chk, 0, 2, 2, 1);
-        pref_grid.attach(&mac_cmd_chk, 0, 3, 2, 1);
-        pref_grid.attach(&clip_chk, 0, 4, 2, 1);
+        pref_grid.attach(&gtk4::Label::new(Some(tr("远控键盘模式:", "Keyboard Input:"))), 0, 2, 1, 1);
+        pref_grid.attach(&kb_mode_dd, 1, 2, 1, 1);
+        pref_grid.attach(&dyn_res_chk, 0, 3, 2, 1);
+        pref_grid.attach(&mac_cmd_chk, 0, 4, 2, 1);
+        pref_grid.attach(&clip_chk, 0, 5, 2, 1);
         pref_frame.set_child(Some(&pref_grid));
 
         // WAN Server Configuration
