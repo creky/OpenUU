@@ -514,6 +514,18 @@ final class MobileSessionViewModel: ObservableObject {
         }
     }
     @Published var stickyModifiers: UInt32 = 0
+    @Published var lockedModifiers: UInt32 = 0
+    private var heldModifiers: UInt32 = 0
+    private var oneShotModifiers: UInt32 = 0
+    private var modifierUsedWhileHeldMask: UInt32 = 0
+    private var remoteHeldModifiersSentMask: UInt32 = 0
+    private var modifierHoldDelayTasks: [UInt32: Task<Void, Never>] = [:]
+    private var modifierPressStartAt: [UInt32: CFAbsoluteTime] = [:]
+    private var modifierLastOneShotTapAt: [UInt32: CFAbsoluteTime] = [:]
+
+    var hasActiveShortcutModifiers: Bool {
+        (stickyModifiers & (MacModifiers.command | MacModifiers.control | MacModifiers.option)) != 0
+    }
     @Published var videoTelemetry: VideoStreamTelemetry = .empty
     @Published var notificationBanner: RemoteNotificationBanner?
     @Published var logs: [String] = []
@@ -818,6 +830,7 @@ final class MobileSessionViewModel: ObservableObject {
     private func handleAppDidEnterBackground() {
         guard !isAppInBackground else { return }
         isAppInBackground = true
+        releaseAllModifiers(sendRemoteUp: phase.isConnected)
         updateIdleTimerState()
 
         autoReconnectTask?.cancel()
@@ -903,7 +916,7 @@ final class MobileSessionViewModel: ObservableObject {
         currentLinkTransport = nil
         lastSentViewportKey = ""
         lastSentStreamQuality = nil
-        stickyModifiers = 0
+        releaseAllModifiers(sendRemoteUp: false)
         videoTelemetry = .empty
         videoRenderer.setWanJitterMode(false)
         videoRenderer.resetStream(resetDecodedCounter: true)
@@ -1243,7 +1256,7 @@ final class MobileSessionViewModel: ObservableObject {
         currentFontZoomOffset = 0
         lastSentViewportKey = ""
         lastSentStreamQuality = nil
-        stickyModifiers = 0
+        releaseAllModifiers(sendRemoteUp: false)
         videoTelemetry = .empty
         canvasZoomScale = 1.0
         canvasZoomCommandScale = 1.0
@@ -1719,6 +1732,12 @@ final class MobileSessionViewModel: ObservableObject {
         clickCount: UInt32 = 1
     ) {
         guard popoverWindowID != 0 else { return }
+        if type == 1 && stickyModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+            if heldModifiers != 0 {
+                modifierUsedWhileHeldMask |= heldModifiers
+            }
+        }
         let mods = stickyModifiers
         if type == 1 {
             dragTargetWindowID = popoverWindowID
@@ -1738,6 +1757,9 @@ final class MobileSessionViewModel: ObservableObject {
             clickCount: clickCount,
             modifiers: mods
         )
+        if type == 2 && mods != 0 {
+            consumeModifiersForAction(preserveOneShot: false)
+        }
     }
 
     func sendPopoverScrollDirect(
@@ -1769,6 +1791,12 @@ final class MobileSessionViewModel: ObservableObject {
         let rawPy = Float(ny * logical.height)
         let px = Float(min(max(nx, 0), 1) * logical.width)
         let py = Float(min(max(ny, 0), 1) * logical.height)
+        if stickyModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+            if heldModifiers != 0 {
+                modifierUsedWhileHeldMask |= heldModifiers
+            }
+        }
         let mods = stickyModifiers
 
         // Keep active drag (type=3) and release (type=2) locked to the window where MOUSE_DOWN (type=1) began
@@ -1843,6 +1871,13 @@ final class MobileSessionViewModel: ObservableObject {
     ) {
         let winID = activeWindowIDBox.value
         guard winID != 0 else { return }
+        if type == 1 && modifiers == nil && stickyModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+            if heldModifiers != 0 {
+                modifierUsedWhileHeldMask |= heldModifiers
+            }
+        }
+        let effectiveMods = modifiers ?? stickyModifiers
         bridge.sendMouse(
             windowID: winID,
             x: x,
@@ -1850,8 +1885,11 @@ final class MobileSessionViewModel: ObservableObject {
             type: type,
             button: button,
             clickCount: clickCount,
-            modifiers: modifiers ?? stickyModifiers
+            modifiers: effectiveMods
         )
+        if type == 2 && modifiers == nil && effectiveMods != 0 {
+            consumeModifiersForAction(preserveOneShot: false)
+        }
     }
 
     func sendScrollNormalized(
@@ -1867,6 +1905,12 @@ final class MobileSessionViewModel: ObservableObject {
         let rawPy = Float(ny * logical.height)
         let px = Float(min(max(nx, 0), 1) * logical.width)
         let py = Float(min(max(ny, 0), 1) * logical.height)
+        if stickyModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+            if heldModifiers != 0 {
+                modifierUsedWhileHeldMask |= heldModifiers
+            }
+        }
         let mods = stickyModifiers
 
         if let hitPopover = activePopovers.reversed().first(where: { pop in
@@ -1925,13 +1969,173 @@ final class MobileSessionViewModel: ObservableObject {
         )
     }
 
+    private var isRemoteMacHost: Bool {
+        let os = remotePeerOS.lowercased()
+        return os.isEmpty || os.contains("mac") || os.contains("darwin")
+    }
+
+    private func remoteModifierKeyCode(for bit: UInt32) -> UInt32 {
+        switch bit {
+        case MacModifiers.command:
+            // On Windows/Linux Hosts, `⌘+<Key>` maps to `Ctrl+<Key>`; never send bare `VK_LWIN` (`55`) on hold.
+            return isRemoteMacHost ? MacKeyCodes.leftCommand : MacKeyCodes.leftControl
+        case MacModifiers.control:
+            return MacKeyCodes.leftControl
+        case MacModifiers.option:
+            return MacKeyCodes.leftOption
+        case MacModifiers.shift:
+            return MacKeyCodes.leftShift
+        default:
+            return 0
+        }
+    }
+
+    private func recomputeStickyModifiers() {
+        let combined = heldModifiers | oneShotModifiers | lockedModifiers
+        if stickyModifiers != combined {
+            stickyModifiers = combined
+        }
+    }
+
+    private func sendRemoteModifierState(bit: UInt32, isDown: Bool) {
+        let winID = activeWindowIDBox.value
+        guard phase.isConnected, winID != 0 else { return }
+        let kc = remoteModifierKeyCode(for: bit)
+        guard kc != 0 else { return }
+        let mods = heldModifiers | oneShotModifiers | lockedModifiers
+        bridge.sendKey(windowID: winID, keyCode: kc, isDown: isDown, isRepeat: false, modifiers: mods)
+    }
+
+    private func flushPendingRemoteHeldModifiersNow() {
+        guard heldModifiers != 0 else { return }
+        for bit in [MacModifiers.command, MacModifiers.control, MacModifiers.option, MacModifiers.shift] {
+            if (heldModifiers & bit) != 0 {
+                modifierHoldDelayTasks.removeValue(forKey: bit)?.cancel()
+                if (remoteHeldModifiersSentMask & bit) == 0 {
+                    remoteHeldModifiersSentMask |= bit
+                    sendRemoteModifierState(bit: bit, isDown: true)
+                }
+            }
+        }
+    }
+
+    func beginModifierHold(_ bit: UInt32) {
+        guard (heldModifiers & bit) == 0 else { return }
+        heldModifiers |= bit
+        modifierUsedWhileHeldMask &= ~bit
+        modifierPressStartAt[bit] = CFAbsoluteTimeGetCurrent()
+        recomputeStickyModifiers()
+
+        modifierHoldDelayTasks.removeValue(forKey: bit)?.cancel()
+        modifierHoldDelayTasks[bit] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self, (self.heldModifiers & bit) != 0 else { return }
+            self.modifierHoldDelayTasks.removeValue(forKey: bit)
+            if (self.remoteHeldModifiersSentMask & bit) == 0 {
+                self.remoteHeldModifiersSentMask |= bit
+                self.sendRemoteModifierState(bit: bit, isDown: true)
+            }
+        }
+    }
+
+    func endModifierHold(_ bit: UInt32) {
+        guard (heldModifiers & bit) != 0 else { return }
+        heldModifiers &= ~bit
+        modifierHoldDelayTasks.removeValue(forKey: bit)?.cancel()
+
+        let wasSentRemote = (remoteHeldModifiersSentMask & bit) != 0
+        if wasSentRemote {
+            remoteHeldModifiersSentMask &= ~bit
+        }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let heldSecs = now - (modifierPressStartAt[bit] ?? now)
+        let usedWhileHeld = (modifierUsedWhileHeldMask & bit) != 0
+        modifierUsedWhileHeldMask &= ~bit
+
+        if usedWhileHeld || heldSecs >= 0.28 {
+            // Physical hold: release on finger lift without leaving a lingering one-shot latch.
+            oneShotModifiers &= ~bit
+            if !usedWhileHeld && heldSecs >= 0.28 && (lockedModifiers & bit) != 0 {
+                lockedModifiers &= ~bit
+            }
+        } else {
+            // Quick tap (<280ms): Single-tap = One-Shot, Double-tap = Lock, Tap while Locked = Unlock.
+            if (lockedModifiers & bit) != 0 {
+                lockedModifiers &= ~bit
+                oneShotModifiers &= ~bit
+            } else if (oneShotModifiers & bit) != 0 {
+                let prevTap = modifierLastOneShotTapAt[bit] ?? 0
+                if now - prevTap <= 0.42 {
+                    oneShotModifiers &= ~bit
+                    lockedModifiers |= bit
+                } else {
+                    oneShotModifiers &= ~bit
+                }
+            } else {
+                oneShotModifiers |= bit
+                modifierLastOneShotTapAt[bit] = now
+            }
+        }
+
+        recomputeStickyModifiers()
+        if wasSentRemote {
+            sendRemoteModifierState(bit: bit, isDown: false)
+        }
+    }
+
     func toggleStickyModifier(_ bit: UInt32) {
-        stickyModifiers ^= bit
+        if (lockedModifiers & bit) != 0 {
+            lockedModifiers &= ~bit
+            oneShotModifiers &= ~bit
+        } else if (oneShotModifiers & bit) != 0 {
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - (modifierLastOneShotTapAt[bit] ?? 0) <= 0.42 {
+                oneShotModifiers &= ~bit
+                lockedModifiers |= bit
+            } else {
+                oneShotModifiers &= ~bit
+            }
+        } else {
+            oneShotModifiers |= bit
+            modifierLastOneShotTapAt[bit] = CFAbsoluteTimeGetCurrent()
+        }
+        recomputeStickyModifiers()
+    }
+
+    func releaseAllModifiers(sendRemoteUp: Bool = true) {
+        for task in modifierHoldDelayTasks.values {
+            task.cancel()
+        }
+        modifierHoldDelayTasks.removeAll()
+        let toRelease = remoteHeldModifiersSentMask
+        remoteHeldModifiersSentMask = 0
+        heldModifiers = 0
+        oneShotModifiers = 0
+        lockedModifiers = 0
+        modifierUsedWhileHeldMask = 0
+        stickyModifiers = 0
+        if sendRemoteUp && toRelease != 0 && phase.isConnected {
+            for bit in [MacModifiers.shift, MacModifiers.option, MacModifiers.control, MacModifiers.command] where (toRelease & bit) != 0 {
+                sendRemoteModifierState(bit: bit, isDown: false)
+            }
+        }
+    }
+
+    private func consumeModifiersForAction(preserveOneShot: Bool) {
+        if heldModifiers != 0 {
+            modifierUsedWhileHeldMask |= heldModifiers
+        }
+        if !preserveOneShot && oneShotModifiers != 0 {
+            oneShotModifiers = 0
+        }
+        recomputeStickyModifiers()
     }
 
     func clearStickyModifiersIfNeeded() {
-        if stickyModifiers != 0 {
-            stickyModifiers = 0
+        if oneShotModifiers != 0 {
+            oneShotModifiers = 0
+            recomputeStickyModifiers()
         }
     }
 
@@ -1943,21 +2147,31 @@ final class MobileSessionViewModel: ObservableObject {
     ) {
         let winID = activeWindowIDBox.value
         guard winID != 0 else { return }
-        let mods = explicitModifiers ?? stickyModifiers
+        if explicitModifiers == nil && heldModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+        }
+        let mods = explicitModifiers != nil ? (explicitModifiers! | heldModifiers | lockedModifiers) : stickyModifiers
         bridge.sendKey(windowID: winID, keyCode: keyCode, isDown: true, isRepeat: isRepeat, modifiers: mods)
         bridge.sendKey(windowID: winID, keyCode: keyCode, isDown: false, isRepeat: false, modifiers: mods)
-        if !preserveStickyModifiers && !isRepeat && explicitModifiers == nil && stickyModifiers != 0 {
-            stickyModifiers = 0
+        if !isRepeat {
+            if explicitModifiers == nil {
+                consumeModifiersForAction(preserveOneShot: preserveStickyModifiers)
+            } else if heldModifiers != 0 {
+                modifierUsedWhileHeldMask |= heldModifiers
+            }
         }
     }
 
     func sendKeyEvent(keyCode: UInt32, isDown: Bool, isRepeat: Bool = false, explicitModifiers: UInt32? = nil) {
         let winID = activeWindowIDBox.value
         guard winID != 0 else { return }
-        let mods = explicitModifiers ?? stickyModifiers
+        if isDown && explicitModifiers == nil && heldModifiers != 0 {
+            flushPendingRemoteHeldModifiersNow()
+        }
+        let mods = explicitModifiers != nil ? (explicitModifiers! | heldModifiers | lockedModifiers) : stickyModifiers
         bridge.sendKey(windowID: winID, keyCode: keyCode, isDown: isDown, isRepeat: isRepeat, modifiers: mods)
-        if !isDown && explicitModifiers == nil && stickyModifiers != 0 {
-            stickyModifiers = 0
+        if !isDown && explicitModifiers == nil {
+            consumeModifiersForAction(preserveOneShot: false)
         }
     }
 
@@ -1970,12 +2184,23 @@ final class MobileSessionViewModel: ObservableObject {
     /// Streams committed IME characters directly to the Mac without requiring a visible staging input box.
     func handleDirectIMEInput(_ rawText: String) {
         guard !rawText.isEmpty else { return }
-        if stickyModifiers != 0, rawText.count == 1, let first = rawText.first,
-           let (code, extraShift) = MacKeyCodes.asciiToKeyAndShift(first) {
-            let mods = stickyModifiers | extraShift
-            sendKeyTap(keyCode: code, explicitModifiers: mods)
-            stickyModifiers = 0
-            return
+        if stickyModifiers != 0, rawText.count == 1, let first = rawText.first {
+            let mapped = hasActiveShortcutModifiers
+                ? MacKeyCodes.shortcutKeyAndShift(first)
+                : MacKeyCodes.asciiToKeyAndShift(first)
+            if let (code, extraShift) = mapped {
+                if heldModifiers != 0 {
+                    flushPendingRemoteHeldModifiersNow()
+                }
+                let mods = stickyModifiers | extraShift
+                let winID = activeWindowIDBox.value
+                if winID != 0 {
+                    bridge.sendKey(windowID: winID, keyCode: code, isDown: true, isRepeat: false, modifiers: mods)
+                    bridge.sendKey(windowID: winID, keyCode: code, isDown: false, isRepeat: false, modifiers: mods)
+                }
+                consumeModifiersForAction(preserveOneShot: false)
+                return
+            }
         }
         if rawText == " " {
             sendKeyTap(keyCode: MacKeyCodes.space)

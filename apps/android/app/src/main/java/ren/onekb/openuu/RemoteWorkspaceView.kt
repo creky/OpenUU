@@ -278,6 +278,9 @@ fun RemoteWorkspaceView(
     val cursorUpdateSeq by viewModel.cursorUpdateSeq.collectAsState()
     val autoImeOnIBeam by viewModel.autoImeOnIBeam.collectAsState()
     val stickyModifiers by viewModel.stickyModifiers.collectAsState()
+    val lockedModifiers by viewModel.lockedModifiers.collectAsState()
+    val hasShortcutModifiersActive =
+        (stickyModifiers and (MacModifiers.COMMAND or MacModifiers.CONTROL or MacModifiers.OPTION)) != 0
     val videoTelemetry by viewModel.videoTelemetry.collectAsState()
 
     val hostName = (connectionPhase as? ConnectionPhase.Connected)?.hostName ?: "Mac"
@@ -723,6 +726,7 @@ fun RemoteWorkspaceView(
                         hardwareCaptureActive = hardwareCaptureActive,
                         hardwareFocusRequestSeq = hardwareFocusRequestSeq,
                         isMacHost = isRemoteMacHost(remotePeerOs),
+                        hasShortcutModifiersActive = hasShortcutModifiersActive,
                         onCommitText = { text -> viewModel.handleDirectImeInput(text) },
                         onBackspace = { isRepeat -> viewModel.sendKeyTap(MacKeyCodes.DELETE, null, isRepeat) },
                         onKeyTap = { keyCode, isRepeat -> viewModel.sendKeyTap(keyCode, null, isRepeat) },
@@ -995,13 +999,16 @@ fun RemoteWorkspaceView(
                             isImeActive = isSystemImeVisible || imeSoftKeyboardRequested,
                             composingPreview = imeComposingPreview,
                             stickyModifiers = stickyModifiers,
-                            onToggleModifier = { viewModel.toggleStickyModifier(it) },
+                            lockedModifiers = lockedModifiers,
+                            onBeginModifierHold = { viewModel.beginModifierHold(it) },
+                            onEndModifierHold = { viewModel.endModifierHold(it) },
                             onClearStickyModifiers = { viewModel.clearStickyModifiersIfNeeded() },
                             onSendKeyTap = { code, mods, isRepeat, preserveSticky ->
                                 viewModel.sendKeyTap(code, mods, isRepeat, preserveSticky)
                             },
                             onToggleIme = toggleSystemImeOnly,
                             onCloseDock = {
+                                viewModel.releaseAllModifiers()
                                 showAuxKeyPanel = false
                                 auxOverlayHeightPx = 0
                             }
@@ -4717,6 +4724,7 @@ private fun DirectRemoteImeHost(
     hardwareCaptureActive: Boolean,
     hardwareFocusRequestSeq: Long,
     isMacHost: Boolean,
+    hasShortcutModifiersActive: Boolean,
     onCommitText: (String) -> Unit,
     onBackspace: (isRepeat: Boolean) -> Unit,
     onKeyTap: (keyCode: Int, isRepeat: Boolean) -> Unit,
@@ -4751,6 +4759,7 @@ private fun DirectRemoteImeHost(
         factory = { ctx ->
             DirectRemoteImeEditText(ctx).apply {
                 this.isMacHost = isMacHost
+                this.hasShortcutModifiersActive = hasShortcutModifiersActive
                 onCommitCallback = { currentOnCommit(it) }
                 onBackspaceCallback = { currentOnBackspace(it) }
                 onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
@@ -4762,6 +4771,7 @@ private fun DirectRemoteImeHost(
         },
         update = { et ->
             et.isMacHost = isMacHost
+            et.hasShortcutModifiersActive = hasShortcutModifiersActive
             et.onCommitCallback = { currentOnCommit(it) }
             et.onBackspaceCallback = { currentOnBackspace(it) }
             et.onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
@@ -4820,6 +4830,7 @@ private fun DirectRemoteImeHost(
 
 private class DirectRemoteImeEditText(context: Context) : EditText(context) {
     var isMacHost: Boolean = true
+    var hasShortcutModifiersActive: Boolean = false
     var onCommitCallback: ((String) -> Unit)? = null
     var onBackspaceCallback: ((Boolean) -> Unit)? = null
     var onKeyTapCallback: ((Int, Boolean) -> Unit)? = null
@@ -5058,6 +5069,16 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
         if (internalMutation || batchEditDepth > 0 || s == null) return
         val compStart = BaseInputConnection.getComposingSpanStart(s)
         val compEnd = BaseInputConnection.getComposingSpanEnd(s)
+        if (hasShortcutModifiersActive && compStart >= 0 && compEnd == compStart + 1 && compStart < s.length) {
+            val ch = s[compStart]
+            if (MacKeyCodes.shortcutKeyAndShift(ch) != null) {
+                resetToSentinel()
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.restartInput(this)
+                onComposingCallback?.invoke("")
+                onCommitCallback?.invoke(ch.toString())
+                return
+            }
+        }
         val diff = evaluateSentinelBufferDiff(
             rawText = s.toString(),
             compStart = compStart,
@@ -5326,7 +5347,9 @@ private fun MacKeyboardAndImeDock(
     isImeActive: Boolean,
     composingPreview: String,
     stickyModifiers: Int,
-    onToggleModifier: (Int) -> Unit,
+    lockedModifiers: Int,
+    onBeginModifierHold: (Int) -> Unit,
+    onEndModifierHold: (Int) -> Unit,
     onClearStickyModifiers: () -> Unit,
     onSendKeyTap: (keyCode: Int, explicitModifiers: Int?, isRepeat: Boolean, preserveSticky: Boolean) -> Unit,
     onToggleIme: () -> Unit,
@@ -5381,30 +5404,38 @@ private fun MacKeyboardAndImeDock(
                 SimKeyCap(
                     label = "⌘",
                     active = (stickyModifiers and MacModifiers.COMMAND) != 0,
+                    locked = (lockedModifiers and MacModifiers.COMMAND) != 0,
                     modifier = Modifier.weight(0.95f),
                     height = 36.dp,
-                    onTrigger = { onToggleModifier(MacModifiers.COMMAND) }
+                    onRelease = { onEndModifierHold(MacModifiers.COMMAND) },
+                    onTrigger = { onBeginModifierHold(MacModifiers.COMMAND) }
                 )
                 SimKeyCap(
                     label = "⌃",
                     active = (stickyModifiers and MacModifiers.CONTROL) != 0,
+                    locked = (lockedModifiers and MacModifiers.CONTROL) != 0,
                     modifier = Modifier.weight(0.95f),
                     height = 36.dp,
-                    onTrigger = { onToggleModifier(MacModifiers.CONTROL) }
+                    onRelease = { onEndModifierHold(MacModifiers.CONTROL) },
+                    onTrigger = { onBeginModifierHold(MacModifiers.CONTROL) }
                 )
                 SimKeyCap(
                     label = "⌥",
                     active = (stickyModifiers and MacModifiers.OPTION) != 0,
+                    locked = (lockedModifiers and MacModifiers.OPTION) != 0,
                     modifier = Modifier.weight(0.95f),
                     height = 36.dp,
-                    onTrigger = { onToggleModifier(MacModifiers.OPTION) }
+                    onRelease = { onEndModifierHold(MacModifiers.OPTION) },
+                    onTrigger = { onBeginModifierHold(MacModifiers.OPTION) }
                 )
                 SimKeyCap(
                     label = "⇧",
                     active = (stickyModifiers and MacModifiers.SHIFT) != 0,
+                    locked = (lockedModifiers and MacModifiers.SHIFT) != 0,
                     modifier = Modifier.weight(0.95f),
                     height = 36.dp,
-                    onTrigger = { onToggleModifier(MacModifiers.SHIFT) }
+                    onRelease = { onEndModifierHold(MacModifiers.SHIFT) },
+                    onTrigger = { onBeginModifierHold(MacModifiers.SHIFT) }
                 )
                 SimKeyCap(
                     label = "⌫",
@@ -5620,29 +5651,37 @@ private fun MacKeyboardAndImeDock(
                                 label = "⌘",
                                 subtitle = "Cmd",
                                 active = (stickyModifiers and MacModifiers.COMMAND) != 0,
+                                locked = (lockedModifiers and MacModifiers.COMMAND) != 0,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = { onToggleModifier(MacModifiers.COMMAND) }
+                                onRelease = { onEndModifierHold(MacModifiers.COMMAND) },
+                                onTrigger = { onBeginModifierHold(MacModifiers.COMMAND) }
                             )
                             SimKeyCap(
                                 label = "⌃",
                                 subtitle = "Ctrl",
                                 active = (stickyModifiers and MacModifiers.CONTROL) != 0,
+                                locked = (lockedModifiers and MacModifiers.CONTROL) != 0,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = { onToggleModifier(MacModifiers.CONTROL) }
+                                onRelease = { onEndModifierHold(MacModifiers.CONTROL) },
+                                onTrigger = { onBeginModifierHold(MacModifiers.CONTROL) }
                             )
                             SimKeyCap(
                                 label = "⌥",
                                 subtitle = "Opt",
                                 active = (stickyModifiers and MacModifiers.OPTION) != 0,
+                                locked = (lockedModifiers and MacModifiers.OPTION) != 0,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = { onToggleModifier(MacModifiers.OPTION) }
+                                onRelease = { onEndModifierHold(MacModifiers.OPTION) },
+                                onTrigger = { onBeginModifierHold(MacModifiers.OPTION) }
                             )
                             SimKeyCap(
                                 label = "⇧",
                                 subtitle = "Shift",
                                 active = (stickyModifiers and MacModifiers.SHIFT) != 0,
+                                locked = (lockedModifiers and MacModifiers.SHIFT) != 0,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = { onToggleModifier(MacModifiers.SHIFT) }
+                                onRelease = { onEndModifierHold(MacModifiers.SHIFT) },
+                                onTrigger = { onBeginModifierHold(MacModifiers.SHIFT) }
                             )
                             SimKeyCap(
                                 label = "Home",
@@ -5697,8 +5736,9 @@ private fun MacKeyboardAndImeDock(
                             SimKeyCap(
                                 label = "⌘Z",
                                 subtitle = tr("kbd.undo"),
+                                repeatable = true,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = { onSendKeyTap(MacKeyCodes.Z, MacModifiers.COMMAND, false, false) }
+                                onTrigger = { rep -> onSendKeyTap(MacKeyCodes.Z, MacModifiers.COMMAND, rep, false) }
                             )
                             SimKeyCap(
                                 label = "PgDn",
@@ -5804,9 +5844,10 @@ private fun MacKeyboardAndImeDock(
                             SimKeyCap(
                                 label = "⌘⇧Z",
                                 subtitle = tr("kbd.redo"),
+                                repeatable = true,
                                 modifier = Modifier.weight(1f),
-                                onTrigger = {
-                                    onSendKeyTap(MacKeyCodes.Z, MacModifiers.COMMAND or MacModifiers.SHIFT, false, false)
+                                onTrigger = { rep ->
+                                    onSendKeyTap(MacKeyCodes.Z, MacModifiers.COMMAND or MacModifiers.SHIFT, rep, false)
                                 }
                             )
                             SimKeyCap(
@@ -5829,6 +5870,7 @@ private fun SimKeyCap(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     active: Boolean = false,
+    locked: Boolean = false,
     emphasized: Boolean = false,
     repeatable: Boolean = false,
     height: androidx.compose.ui.unit.Dp = 39.dp,
@@ -5841,6 +5883,15 @@ private fun SimKeyCap(
     val currentOnRelease by rememberUpdatedState(onRelease)
     var isPressed by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isPressed) {
+                isPressed = false
+                currentOnRelease?.invoke()
+            }
+        }
+    }
+
     val bgColor = when {
         active -> WsTextPrimary
         isPressed -> Color(0xFF3A3A44)
@@ -5848,6 +5899,7 @@ private fun SimKeyCap(
         else -> WsKeycapBg
     }
     val borderColor = when {
+        locked -> WsOnline
         active -> WsTextPrimary
         isPressed -> WsTextMuted
         emphasized -> WsPopoverBorder
@@ -5861,10 +5913,10 @@ private fun SimKeyCap(
             .height(height)
             .clip(RoundedCornerShape(7.dp))
             .background(bgColor)
-            .border(0.5.dp, borderColor, RoundedCornerShape(7.dp))
+            .border(if (locked) 1.25.dp else 0.5.dp, borderColor, RoundedCornerShape(7.dp))
             .pointerInput(repeatable) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
                     isPressed = true
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentOnTrigger(false)
@@ -5880,7 +5932,13 @@ private fun SimKeyCap(
                         null
                     }
                     try {
-                        waitForUpOrCancellation()
+                        // Track `down.id` directly until physical lift so slight thumb roll while holding ⌘/⌃/⌥/⇧
+                        // never aborts the hold early via bounds-checking `waitForUpOrCancellation()`.
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val tracked = event.changes.firstOrNull { it.id == down.id }
+                            if (tracked == null || !tracked.pressed) break
+                        }
                     } finally {
                         repeatJob?.cancel()
                         isPressed = false
@@ -5890,6 +5948,16 @@ private fun SimKeyCap(
             },
         contentAlignment = Alignment.Center
     ) {
+        if (locked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(5.5.dp)
+                    .clip(CircleShape)
+                    .background(WsOnline)
+            )
+        }
         if (subtitle != null) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,

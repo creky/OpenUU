@@ -69,6 +69,10 @@ enum MacKeyCodes {
     static let grave: UInt32 = 50
     static let delete: UInt32 = 51
     static let escape: UInt32 = 53
+    static let leftCommand: UInt32 = 55
+    static let leftShift: UInt32 = 56
+    static let leftOption: UInt32 = 58
+    static let leftControl: UInt32 = 59
     static let f5: UInt32 = 96
     static let f6: UInt32 = 97
     static let f7: UInt32 = 98
@@ -141,6 +145,29 @@ enum MacKeyCodes {
         case "/": return (slash, 0); case "?": return (slash, MacModifiers.shift)
         case "`": return (grave, 0); case "~": return (grave, MacModifiers.shift)
         case " ": return (space, 0)
+        default: return nil
+        }
+    }
+
+    /// Maps both ASCII keys and common CJK IME fullwidth punctuation to virtual keycodes when `⌘`/`⌃`/`⌥` is active.
+    static func shortcutKeyAndShift(_ ch: Character) -> (UInt32, UInt32)? {
+        if let ascii = asciiToKeyAndShift(ch) {
+            return ascii
+        }
+        switch ch {
+        case "，": return (comma, 0)
+        case "。": return (period, 0)
+        case "【", "「": return (leftBracket, 0)
+        case "】", "」": return (rightBracket, 0)
+        case "；": return (semicolon, 0)
+        case "：": return (semicolon, MacModifiers.shift)
+        case "、": return (backslash, 0)
+        case "？": return (slash, MacModifiers.shift)
+        case "！": return (num1, MacModifiers.shift)
+        case "（": return (num9, MacModifiers.shift)
+        case "）": return (num0, MacModifiers.shift)
+        case "—": return (minus, MacModifiers.shift)
+        case "·": return (grave, 0)
         default: return nil
         }
     }

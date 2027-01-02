@@ -33,6 +33,8 @@ public sealed class InputInjector : IDisposable
     private double _scrollRemX;
     private double _scrollRemY;
     private uint _lastScrollWinId;
+    private uint _explicitHeldModifierVks; // bit 0=Shift(0x10), bit 1=Ctrl(0x11), bit 2=Alt(0x12), bit 3=LWin(0x5B)
+    private uint _transientPointerModifierVks;
     private readonly object _clipCommitLock = new();
     private int _pendingClipCommits;
     private long _lastClipCommittedTickMs;
@@ -165,11 +167,18 @@ public sealed class InputInjector : IDisposable
         });
     }
 
+    public void ReleaseSessionInput()
+    {
+        if (_disposed) return;
+        _queue.TryAdd(ReleaseHeldModifiersOnWorker);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         try { _restoreCursorCts?.Cancel(); } catch { }
+        try { ReleaseHeldModifiersOnWorker(); } catch { }
         _queue.CompleteAdding();
     }
 
@@ -286,6 +295,7 @@ public sealed class InputInjector : IDisposable
                     ActivateWindowForInput(hwnd, isPopup);
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
                     Thread.Sleep(8);
+                    ApplyTransientPointerModifiers(msg.Modifiers ?? 0);
                     uint downFlag = button == 1
                         ? Win32Interop.MOUSEEVENTF_RIGHTDOWN
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEDOWN : Win32Interop.MOUSEEVENTF_LEFTDOWN);
@@ -311,6 +321,7 @@ public sealed class InputInjector : IDisposable
                         ? Win32Interop.MOUSEEVENTF_RIGHTUP
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
+                    ReleaseTransientPointerModifiers();
                     if (button == 0)
                     {
                         SchedulePostClickCursorInspection();
@@ -352,7 +363,9 @@ public sealed class InputInjector : IDisposable
 
                 SaveHostCursorBeforeWarp();
                 MoveCursorIfNeeded(px, py);
+                ApplyTransientPointerModifiers(msg.Modifiers ?? 0);
                 EmitScrollWheelInputs(wheelX, wheelY);
+                ReleaseTransientPointerModifiers();
                 ScheduleHostCursorRestore(restoreDelayMs);
                 break;
             }
@@ -455,6 +468,7 @@ public sealed class InputInjector : IDisposable
                     _lastMouseDragTickMs = 0;
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
                     Thread.Sleep(8);
+                    ApplyTransientPointerModifiers(msg.Modifiers ?? 0);
                     uint downFlag = button == 1
                         ? Win32Interop.MOUSEEVENTF_RIGHTDOWN
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEDOWN : Win32Interop.MOUSEEVENTF_LEFTDOWN);
@@ -474,6 +488,7 @@ public sealed class InputInjector : IDisposable
                         ? Win32Interop.MOUSEEVENTF_RIGHTUP
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
+                    ReleaseTransientPointerModifiers();
                     if (button == 0)
                     {
                         SchedulePostClickCursorInspection();
@@ -501,7 +516,9 @@ public sealed class InputInjector : IDisposable
                 int px = (int)Math.Round((msg.X ?? 0f) * dpi);
                 int py = (int)Math.Round((msg.Y ?? 0f) * dpi);
                 MoveCursorIfNeeded(px, py);
+                ApplyTransientPointerModifiers(msg.Modifiers ?? 0);
                 EmitScrollWheelInputs(wheelX, wheelY);
+                ReleaseTransientPointerModifiers();
                 break;
             }
             case "key":
@@ -942,13 +959,32 @@ public sealed class InputInjector : IDisposable
             return;
 
         bool isModifierKey = vk is 0x10 or 0xA0 or 0xA1 or 0x11 or 0xA2 or 0xA3 or 0x12 or 0xA4 or 0xA5 or 0x5B or 0x5C;
+        if (isModifierKey)
+        {
+            uint modBit = vk switch
+            {
+                0x10 or 0xA0 or 0xA1 => 1u,
+                0x11 or 0xA2 or 0xA3 => 2u,
+                0x12 or 0xA4 or 0xA5 => 4u,
+                0x5B or 0x5C => 8u,
+                _ => 0u
+            };
+            if (modBit != 0)
+            {
+                if (isDown) _explicitHeldModifierVks |= modBit;
+                else _explicitHeldModifierVks &= ~modBit;
+            }
+            var modInput = MakeVkInput(vk, isDown);
+            Win32Interop.SendInput(1, new[] { modInput }, Marshal.SizeOf<Win32Interop.INPUT>());
+            return;
+        }
 
         // Translate Mac/iOS/Android Command+<Key> shortcuts (Copy/Paste/Undo/Zoom `⌘+`/`⌘-`, Send `⌘+Enter`,
         // Comment `⌘+/`, Jump/Delete Word `⌘+←/→/⌫`, Switch Tab `⌘+Tab`, etc.) into Windows Ctrl+<Key>
-        bool cmdAsCtrl = (modifiers & KeyCodeMapper.ModCmd) != 0 && !isModifierKey && vk != 0x1B;
-        bool wantCtrl = ((modifiers & KeyCodeMapper.ModCtrl) != 0) || cmdAsCtrl;
-        bool wantShift = (modifiers & KeyCodeMapper.ModShift) != 0;
-        bool wantAlt = (modifiers & KeyCodeMapper.ModAlt) != 0;
+        bool cmdAsCtrl = (modifiers & KeyCodeMapper.ModCmd) != 0 && vk != 0x1B;
+        bool wantCtrl = ((modifiers & KeyCodeMapper.ModCtrl) != 0) || cmdAsCtrl || (_explicitHeldModifierVks & 2u) != 0;
+        bool wantShift = ((modifiers & KeyCodeMapper.ModShift) != 0) || (_explicitHeldModifierVks & 1u) != 0;
+        bool wantAlt = ((modifiers & KeyCodeMapper.ModAlt) != 0) || (_explicitHeldModifierVks & 4u) != 0;
 
         if (isDown && vk == 0x56 /* V */ && wantCtrl)
         {
@@ -957,23 +993,72 @@ public sealed class InputInjector : IDisposable
 
         var inputs = new List<Win32Interop.INPUT>(8);
 
-        if (isDown && !isModifierKey)
+        if (isDown)
         {
-            if (wantCtrl) inputs.Add(MakeVkInput(0x11, true));
-            if (wantShift) inputs.Add(MakeVkInput(0x10, true));
-            if (wantAlt) inputs.Add(MakeVkInput(0x12, true));
+            if (wantCtrl && (_explicitHeldModifierVks & 2u) == 0) inputs.Add(MakeVkInput(0x11, true));
+            if (wantShift && (_explicitHeldModifierVks & 1u) == 0) inputs.Add(MakeVkInput(0x10, true));
+            if (wantAlt && (_explicitHeldModifierVks & 4u) == 0) inputs.Add(MakeVkInput(0x12, true));
         }
 
         inputs.Add(MakeVkInput(vk, isDown));
 
-        if (!isDown && !isModifierKey)
+        if (!isDown)
         {
-            if (wantAlt) inputs.Add(MakeVkInput(0x12, false));
-            if (wantShift) inputs.Add(MakeVkInput(0x10, false));
-            if (wantCtrl) inputs.Add(MakeVkInput(0x11, false));
+            if (wantAlt && (_explicitHeldModifierVks & 4u) == 0) inputs.Add(MakeVkInput(0x12, false));
+            if (wantShift && (_explicitHeldModifierVks & 1u) == 0) inputs.Add(MakeVkInput(0x10, false));
+            if (wantCtrl && (_explicitHeldModifierVks & 2u) == 0) inputs.Add(MakeVkInput(0x11, false));
         }
 
         Win32Interop.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
+    }
+
+    private void ApplyTransientPointerModifiers(uint wireModifiers)
+    {
+        ReleaseTransientPointerModifiers();
+        if (wireModifiers == 0) return;
+        bool wantShift = (wireModifiers & KeyCodeMapper.ModShift) != 0 && (_explicitHeldModifierVks & 1u) == 0;
+        bool wantCtrl = ((wireModifiers & (KeyCodeMapper.ModCtrl | KeyCodeMapper.ModCmd)) != 0) && (_explicitHeldModifierVks & 2u) == 0;
+        bool wantAlt = (wireModifiers & KeyCodeMapper.ModAlt) != 0 && (_explicitHeldModifierVks & 4u) == 0;
+        var list = new List<Win32Interop.INPUT>(3);
+        if (wantCtrl) { list.Add(MakeVkInput(0x11, true)); _transientPointerModifierVks |= 2u; }
+        if (wantShift) { list.Add(MakeVkInput(0x10, true)); _transientPointerModifierVks |= 1u; }
+        if (wantAlt) { list.Add(MakeVkInput(0x12, true)); _transientPointerModifierVks |= 4u; }
+        if (list.Count > 0)
+        {
+            Win32Interop.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
+        }
+    }
+
+    private void ReleaseTransientPointerModifiers()
+    {
+        uint active = _transientPointerModifierVks;
+        if (active == 0) return;
+        _transientPointerModifierVks = 0;
+        var list = new List<Win32Interop.INPUT>(3);
+        if ((active & 4u) != 0 && (_explicitHeldModifierVks & 4u) == 0) list.Add(MakeVkInput(0x12, false));
+        if ((active & 1u) != 0 && (_explicitHeldModifierVks & 1u) == 0) list.Add(MakeVkInput(0x10, false));
+        if ((active & 2u) != 0 && (_explicitHeldModifierVks & 2u) == 0) list.Add(MakeVkInput(0x11, false));
+        if (list.Count > 0)
+        {
+            Win32Interop.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
+        }
+    }
+
+    private void ReleaseHeldModifiersOnWorker()
+    {
+        uint mask = _explicitHeldModifierVks | _transientPointerModifierVks;
+        _explicitHeldModifierVks = 0;
+        _transientPointerModifierVks = 0;
+        if (mask == 0) return;
+        var list = new List<Win32Interop.INPUT>(4);
+        if ((mask & 8u) != 0) list.Add(MakeVkInput(0x5B, false));
+        if ((mask & 4u) != 0) list.Add(MakeVkInput(0x12, false));
+        if ((mask & 1u) != 0) list.Add(MakeVkInput(0x10, false));
+        if ((mask & 2u) != 0) list.Add(MakeVkInput(0x11, false));
+        if (list.Count > 0)
+        {
+            Win32Interop.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
+        }
     }
 
     private static void SendKeyChord(ushort vk, uint modifiers)

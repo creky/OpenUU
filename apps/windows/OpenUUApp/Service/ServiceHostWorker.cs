@@ -523,6 +523,7 @@ public sealed class ServiceHostWorker : IDisposable
     private void StopHostInternal()
     {
         if (!_isHostRunning) return;
+        _inputInjector.ReleaseSessionInput();
         _mobileViewport.RestoreAll();
         _captureManager.StopAll();
         _notificationMonitor.Stop();
@@ -540,6 +541,7 @@ public sealed class ServiceHostWorker : IDisposable
 
     private void StopAllStreams()
     {
+        _inputInjector.ReleaseSessionInput();
         _captureManager.StopAll();
         _activeStreamCount = 0;
         _hostBridge.SendWindowTopology(Array.Empty<WindowTopologyItem>());

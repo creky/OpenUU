@@ -6,8 +6,8 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.14.0-exp.6";
-import { RemoteToolsController } from "./tools.js?v=0.14.0-exp.6";
+import { detectLang, setLang, t } from "./i18n.js?v=0.14.0-exp.7";
+import { RemoteToolsController } from "./tools.js?v=0.14.0-exp.7";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -15,23 +15,23 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.14.0-exp.6";
+} from "./keymap.js?v=0.14.0-exp.7";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.14.0-exp.6";
+} from "./media.js?v=0.14.0-exp.7";
 import {
   ENHANCE_STORAGE_KEY,
   normalizeEnhanceLevel,
   paintVideoSource,
-} from "./enhance.js?v=0.14.0-exp.6";
+} from "./enhance.js?v=0.14.0-exp.7";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.14.0-exp.6";
+} from "./transport.js?v=0.14.0-exp.7";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -2886,9 +2886,127 @@ function updateMobileInputBarPosition() {
   el.mobileInputBar.style.bottom = `${Math.round(offsetBottom)}px`;
 }
 
+const MOBILE_CHAR_TO_MAC_SHORTCUT = {
+  a: [0, 0], s: [1, 0], d: [2, 0], f: [3, 0], h: [4, 0], g: [5, 0], z: [6, 0], x: [7, 0], c: [8, 0], v: [9, 0],
+  b: [11, 0], q: [12, 0], w: [13, 0], e: [14, 0], r: [15, 0], y: [16, 0], t: [17, 0],
+  "1": [18, 0], "!": [18, 1], "！": [18, 1], "2": [19, 0], "@": [19, 1], "3": [20, 0], "#": [20, 1],
+  "4": [21, 0], $: [21, 1], "6": [22, 0], "^": [22, 1], "5": [23, 0], "%": [23, 1],
+  "=": [24, 0], "+": [24, 1], "9": [25, 0], "(": [25, 1], "（": [25, 1], "7": [26, 0], "&": [26, 1],
+  "-": [27, 0], _: [27, 1], "—": [27, 1], "8": [28, 0], "*": [28, 1], "0": [29, 0], ")": [29, 1], "）": [29, 1],
+  "]": [30, 0], "}": [30, 1], "】": [30, 0], "」": [30, 0], o: [31, 0], u: [32, 0],
+  "[": [33, 0], "{": [33, 1], "【": [33, 0], "「": [33, 0], i: [34, 0], p: [35, 0], l: [37, 0], j: [38, 0],
+  "'": [39, 0], '"': [39, 1], k: [40, 0], ";": [41, 0], ":": [41, 1], "；": [41, 0], "：": [41, 1],
+  "\\": [42, 0], "|": [42, 1], "、": [42, 0], ",": [43, 0], "<": [43, 1], "，": [43, 0],
+  "/": [44, 0], "?": [44, 1], "？": [44, 1], n: [45, 0], m: [46, 0], ".": [47, 0], ">": [47, 1], "。": [47, 0],
+  "`": [50, 0], "~": [50, 1], "·": [50, 0], " ": [49, 0],
+};
+
+const mobileModState = {
+  held: 0,
+  oneShot: 0,
+  locked: 0,
+  usedWhileHeld: 0,
+  remoteSent: 0,
+  holdTimers: new Map(),
+  pressStartAt: new Map(),
+  lastTapAt: new Map(),
+};
+
+function effectiveMobileModifiers() {
+  return mobileModState.held | mobileModState.oneShot | mobileModState.locked;
+}
+
+function remoteModKeyCodeForBit(bit) {
+  const isMac = !state.remoteOs || /mac|darwin/i.test(String(state.remoteOs));
+  if (bit === 8) return isMac ? CODE_TO_MAC_KEYCODE.MetaLeft : CODE_TO_MAC_KEYCODE.ControlLeft;
+  if (bit === 2) return CODE_TO_MAC_KEYCODE.ControlLeft;
+  if (bit === 4) return CODE_TO_MAC_KEYCODE.AltLeft;
+  if (bit === 1) return CODE_TO_MAC_KEYCODE.ShiftLeft;
+  return 0;
+}
+
+function syncMobileModButtonsUI() {
+  const eff = effectiveMobileModifiers();
+  el.mobileInputBar?.querySelectorAll("[data-mod-bit]").forEach((btn) => {
+    const bit = Number(btn.dataset.modBit) || 0;
+    btn.classList.toggle("is-active", (eff & bit) !== 0);
+    btn.classList.toggle("is-locked", (mobileModState.locked & bit) !== 0);
+  });
+}
+
+function sendRemoteMobileModifier(bit, isDown) {
+  if (!state.client || !state.activeWindowId) return;
+  const kc = remoteModKeyCodeForBit(bit);
+  if (!kc) return;
+  state.client.sendControl({
+    type: "key",
+    window_id: state.activeWindowId,
+    key_code: kc,
+    is_down: Boolean(isDown),
+    is_repeat: false,
+    modifiers: effectiveMobileModifiers(),
+  });
+}
+
+function flushPendingMobileHeldModifiers() {
+  if (!mobileModState.held) return;
+  for (const bit of [8, 2, 4, 1]) {
+    if (mobileModState.held & bit) {
+      const t = mobileModState.holdTimers.get(bit);
+      if (t) {
+        clearTimeout(t);
+        mobileModState.holdTimers.delete(bit);
+      }
+      if (!(mobileModState.remoteSent & bit)) {
+        mobileModState.remoteSent |= bit;
+        sendRemoteMobileModifier(bit, true);
+      }
+    }
+  }
+}
+
+function releaseAllMobileModifiers(sendRemoteUp = true) {
+  for (const t of mobileModState.holdTimers.values()) clearTimeout(t);
+  mobileModState.holdTimers.clear();
+  const toRelease = mobileModState.remoteSent;
+  mobileModState.remoteSent = 0;
+  mobileModState.held = 0;
+  mobileModState.oneShot = 0;
+  mobileModState.locked = 0;
+  mobileModState.usedWhileHeld = 0;
+  syncMobileModButtonsUI();
+  if (sendRemoteUp && toRelease && state.client && state.activeWindowId) {
+    for (const bit of [1, 4, 2, 8]) {
+      if (toRelease & bit) sendRemoteMobileModifier(bit, false);
+    }
+  }
+}
+
+function consumeMobileModifiersForAction(preserveOneShot = false) {
+  if (mobileModState.held) {
+    mobileModState.usedWhileHeld |= mobileModState.held;
+  }
+  if (!preserveOneShot && mobileModState.oneShot) {
+    mobileModState.oneShot = 0;
+  }
+  syncMobileModButtonsUI();
+}
+
+function mapSingleCharToMacShortcut(ch) {
+  if (!ch || ch.length !== 1) return null;
+  const lower = ch.toLowerCase();
+  const entry = MOBILE_CHAR_TO_MAC_SHORTCUT[ch] || MOBILE_CHAR_TO_MAC_SHORTCUT[lower];
+  if (!entry) return null;
+  const extraShift = ch !== lower && ch.toUpperCase() === ch ? 1 : entry[1];
+  return [entry[0], extraShift];
+}
+
 function setMobileInputBarOpen(open) {
   if (!el.mobileInputBar) return;
   const next = Boolean(open);
+  if (!next) {
+    releaseAllMobileModifiers(true);
+  }
   el.mobileInputBar.hidden = !next;
   el.btnFocusIme?.classList.toggle("is-active", next);
   if (next) {
@@ -2905,6 +3023,19 @@ function setMobileInputBarOpen(open) {
 function submitMobileInputText({ pressEnter = false } = {}) {
   if (!state.client || !state.activeWindowId || !el.mobileTextInput) return;
   const text = el.mobileTextInput.value;
+  const activeMods = effectiveMobileModifiers();
+  if (text && activeMods && text.length === 1) {
+    const mapped = mapSingleCharToMacShortcut(text);
+    if (mapped) {
+      flushPendingMobileHeldModifiers();
+      sendRemoteKeyTap(state.activeWindowId, mapped[0], activeMods | mapped[1], false);
+      el.mobileTextInput.value = "";
+      consumeMobileModifiersForAction(false);
+      armInteractionFrameWatchdog(state.activeWindowId);
+      el.mobileTextInput.focus({ preventScroll: true });
+      return;
+    }
+  }
   if (text) {
     state.client.sendControl({
       type: "text_commit",
@@ -2915,10 +3046,29 @@ function submitMobileInputText({ pressEnter = false } = {}) {
     armInteractionFrameWatchdog(state.activeWindowId);
   }
   if (pressEnter) {
-    sendRemoteKeyTap(state.activeWindowId, CODE_TO_MAC_KEYCODE.Enter);
+    flushPendingMobileHeldModifiers();
+    sendRemoteKeyTap(state.activeWindowId, CODE_TO_MAC_KEYCODE.Enter, effectiveMobileModifiers(), false);
+    consumeMobileModifiersForAction(false);
   }
   el.mobileTextInput.focus({ preventScroll: true });
 }
+
+el.mobileTextInput?.addEventListener("beforeinput", (e) => {
+  const activeMods = effectiveMobileModifiers();
+  if (!(activeMods & (8 | 2 | 4))) return;
+  const data = typeof e.data === "string" ? e.data : "";
+  if (data.length === 1 && !el.mobileTextInput.value) {
+    const mapped = mapSingleCharToMacShortcut(data);
+    if (mapped && state.client && state.activeWindowId) {
+      e.preventDefault();
+      flushPendingMobileHeldModifiers();
+      sendRemoteKeyTap(state.activeWindowId, mapped[0], activeMods | mapped[1], false);
+      el.mobileTextInput.value = "";
+      consumeMobileModifiersForAction(false);
+      armInteractionFrameWatchdog(state.activeWindowId);
+    }
+  }
+});
 
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", updateMobileInputBarPosition);
@@ -2938,6 +3088,82 @@ el.btnMobileSendEnter?.addEventListener("click", () => {
 
 el.btnMobileInputClose?.addEventListener("click", () => {
   setMobileInputBarOpen(false);
+});
+
+el.mobileInputBar?.querySelectorAll("[data-mod-bit]").forEach((btn) => {
+  const bit = Number(btn.dataset.modBit) || 0;
+  if (!bit) return;
+  let activePointerId = null;
+
+  const endHold = () => {
+    if (!(mobileModState.held & bit)) return;
+    mobileModState.held &= ~bit;
+    activePointerId = null;
+    const t = mobileModState.holdTimers.get(bit);
+    if (t) {
+      clearTimeout(t);
+      mobileModState.holdTimers.delete(bit);
+    }
+    const wasSent = (mobileModState.remoteSent & bit) !== 0;
+    if (wasSent) mobileModState.remoteSent &= ~bit;
+
+    const now = performance.now();
+    const heldMs = now - (mobileModState.pressStartAt.get(bit) ?? now);
+    const used = (mobileModState.usedWhileHeld & bit) !== 0;
+    mobileModState.usedWhileHeld &= ~bit;
+
+    if (used || heldMs >= 280) {
+      mobileModState.oneShot &= ~bit;
+      if (!used && heldMs >= 280 && (mobileModState.locked & bit)) {
+        mobileModState.locked &= ~bit;
+      }
+    } else if (mobileModState.locked & bit) {
+      mobileModState.locked &= ~bit;
+      mobileModState.oneShot &= ~bit;
+    } else if (mobileModState.oneShot & bit) {
+      if (now - (mobileModState.lastTapAt.get(bit) ?? 0) <= 420) {
+        mobileModState.oneShot &= ~bit;
+        mobileModState.locked |= bit;
+      } else {
+        mobileModState.oneShot &= ~bit;
+      }
+    } else {
+      mobileModState.oneShot |= bit;
+      mobileModState.lastTapAt.set(bit, now);
+    }
+    syncMobileModButtonsUI();
+    if (wasSent) sendRemoteMobileModifier(bit, false);
+  };
+
+  btn.addEventListener("pointerdown", (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    if (mobileModState.held & bit) return;
+    activePointerId = e.pointerId;
+    try { btn.setPointerCapture?.(e.pointerId); } catch {}
+    mobileModState.held |= bit;
+    mobileModState.usedWhileHeld &= ~bit;
+    mobileModState.pressStartAt.set(bit, performance.now());
+    syncMobileModButtonsUI();
+    const prevTimer = mobileModState.holdTimers.get(bit);
+    if (prevTimer) clearTimeout(prevTimer);
+    mobileModState.holdTimers.set(
+      bit,
+      setTimeout(() => {
+        mobileModState.holdTimers.delete(bit);
+        if ((mobileModState.held & bit) && !(mobileModState.remoteSent & bit)) {
+          mobileModState.remoteSent |= bit;
+          sendRemoteMobileModifier(bit, true);
+        }
+      }, 160)
+    );
+  });
+  btn.addEventListener("pointerup", (e) => {
+    if (activePointerId === null || e.pointerId === activePointerId) endHold();
+  });
+  btn.addEventListener("pointercancel", endHold);
+  btn.addEventListener("lostpointercapture", endHold);
+  window.addEventListener("blur", endHold);
 });
 
 const REPEATABLE_MOBILE_REMOTE_KEYS = new Set([
@@ -2967,12 +3193,20 @@ el.mobileInputBar?.querySelectorAll("[data-remote-key]").forEach((btn) => {
       clearInterval(holdIntervalTimer);
       holdIntervalTimer = null;
     }
+    if (repeatable && mobileModState.oneShot) {
+      mobileModState.oneShot = 0;
+      syncMobileModButtonsUI();
+    }
   };
 
   const triggerRemoteKey = (isRepeat) => {
     const kc = CODE_TO_MAC_KEYCODE[keyName];
     if (kc !== undefined && state.activeWindowId) {
-      sendRemoteKeyTap(state.activeWindowId, kc, 0, isRepeat);
+      flushPendingMobileHeldModifiers();
+      sendRemoteKeyTap(state.activeWindowId, kc, effectiveMobileModifiers(), isRepeat);
+      if (!isRepeat) {
+        consumeMobileModifiersForAction(repeatable);
+      }
     }
   };
 
@@ -3261,6 +3495,7 @@ function buildHybridClient() {
       }
     },
     onDisconnected: (reason) => {
+      releaseAllMobileModifiers(false);
       if (state.suppressDisconnectCallback) return;
       if (!state.hasActiveWorkbenchSession || !state.lastConnectParams) {
         teardownSessionUI();

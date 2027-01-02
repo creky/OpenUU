@@ -277,6 +277,7 @@ struct RemoteWorkspaceContainer: View {
                             imeRequestSeq: imeRequestSeq,
                             hardwareCaptureActive: shouldCaptureHardwareKeyboard,
                             hardwareFocusRequestSeq: hardwareFocusRequestSeq,
+                            hasShortcutModifiersActive: viewModel.hasActiveShortcutModifiers,
                             onCommitText: { text in
                                 viewModel.handleDirectIMEInput(text)
                             },
@@ -2668,6 +2669,7 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
     let imeRequestSeq: Int
     let hardwareCaptureActive: Bool
     let hardwareFocusRequestSeq: Int
+    let hasShortcutModifiersActive: Bool
     let onCommitText: (String) -> Void
     let onBackspace: (Bool) -> Void
     let onReturnKey: () -> Void
@@ -2724,6 +2726,7 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
     }
 
     private func applyCallbacks(to tf: DirectRemoteIMETextField) {
+        tf.hasShortcutModifiersActive = hasShortcutModifiersActive
         tf.onCommitText = onCommitText
         tf.onBackspace = onBackspace
         tf.onReturnKey = onReturnKey
@@ -2736,6 +2739,7 @@ private struct DirectRemoteIMEHost: UIViewRepresentable {
 private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
     private static let sentinel = "\u{200B}\u{200B}\u{200B}\u{200B}"
 
+    var hasShortcutModifiersActive: Bool = false
     var onCommitText: ((String) -> Void)?
     var onBackspace: ((Bool) -> Void)?
     var onReturnKey: (() -> Void)?
@@ -3111,6 +3115,31 @@ private final class DirectRemoteIMETextField: UITextField, UITextFieldDelegate {
         }
     }
 
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        if hasShortcutModifiersActive,
+           let raw = markedText?.replacingOccurrences(of: "\u{200B}", with: ""),
+           raw.count == 1,
+           let ch = raw.first,
+           MacKeyCodes.shortcutKeyAndShift(ch) != nil {
+            // Bypass CJK Pinyin composition when ⌘/⌃/⌥ is held or latched so pressing a letter on a
+            // Chinese soft keyboard immediately fires the desktop shortcut (e.g. ⌘C / ⌘V / ⌘A / ⌘Z).
+            internalMutation = true
+            inputDelegate?.textWillChange(self)
+            super.setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
+            super.unmarkText()
+            committedPrefixLength = 0
+            text = Self.sentinel
+            let end = endOfDocument
+            selectedTextRange = textRange(from: end, to: end)
+            inputDelegate?.textDidChange(self)
+            internalMutation = false
+            onComposingPreview?("")
+            onCommitText?(String(ch))
+            return
+        }
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+    }
+
     override func unmarkText() {
         super.unmarkText()
         // UIKit does NOT fire `.editingChanged` when `unmarkText()` commits marked text without changing
@@ -3321,30 +3350,38 @@ private struct MacKeyboardAndIMEDock: View {
                     IOSSimKeyCap(
                         label: "⌘",
                         active: (viewModel.stickyModifiers & MacModifiers.command) != 0,
-                        height: 36
+                        locked: (viewModel.lockedModifiers & MacModifiers.command) != 0,
+                        height: 36,
+                        onRelease: { viewModel.endModifierHold(MacModifiers.command) }
                     ) { _ in
-                        viewModel.toggleStickyModifier(MacModifiers.command)
+                        viewModel.beginModifierHold(MacModifiers.command)
                     }
                     IOSSimKeyCap(
                         label: "⌃",
                         active: (viewModel.stickyModifiers & MacModifiers.control) != 0,
-                        height: 36
+                        locked: (viewModel.lockedModifiers & MacModifiers.control) != 0,
+                        height: 36,
+                        onRelease: { viewModel.endModifierHold(MacModifiers.control) }
                     ) { _ in
-                        viewModel.toggleStickyModifier(MacModifiers.control)
+                        viewModel.beginModifierHold(MacModifiers.control)
                     }
                     IOSSimKeyCap(
                         label: "⌥",
                         active: (viewModel.stickyModifiers & MacModifiers.option) != 0,
-                        height: 36
+                        locked: (viewModel.lockedModifiers & MacModifiers.option) != 0,
+                        height: 36,
+                        onRelease: { viewModel.endModifierHold(MacModifiers.option) }
                     ) { _ in
-                        viewModel.toggleStickyModifier(MacModifiers.option)
+                        viewModel.beginModifierHold(MacModifiers.option)
                     }
                     IOSSimKeyCap(
                         label: "⇧",
                         active: (viewModel.stickyModifiers & MacModifiers.shift) != 0,
-                        height: 36
+                        locked: (viewModel.lockedModifiers & MacModifiers.shift) != 0,
+                        height: 36,
+                        onRelease: { viewModel.endModifierHold(MacModifiers.shift) }
                     ) { _ in
-                        viewModel.toggleStickyModifier(MacModifiers.shift)
+                        viewModel.beginModifierHold(MacModifiers.shift)
                     }
                     IOSSimKeyCap(
                         label: "⌫",
@@ -3476,7 +3513,10 @@ private struct MacKeyboardAndIMEDock: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button(action: onCloseDock) {
+                        Button {
+                            viewModel.releaseAllModifiers()
+                            onCloseDock()
+                        } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(OpenUUTheme.textSecondary)
@@ -3545,30 +3585,38 @@ private struct MacKeyboardAndIMEDock: View {
                             IOSSimKeyCap(
                                 label: "⌘",
                                 subtitle: "Cmd",
-                                active: (viewModel.stickyModifiers & MacModifiers.command) != 0
+                                active: (viewModel.stickyModifiers & MacModifiers.command) != 0,
+                                locked: (viewModel.lockedModifiers & MacModifiers.command) != 0,
+                                onRelease: { viewModel.endModifierHold(MacModifiers.command) }
                             ) { _ in
-                                viewModel.toggleStickyModifier(MacModifiers.command)
+                                viewModel.beginModifierHold(MacModifiers.command)
                             }
                             IOSSimKeyCap(
                                 label: "⌃",
                                 subtitle: "Ctrl",
-                                active: (viewModel.stickyModifiers & MacModifiers.control) != 0
+                                active: (viewModel.stickyModifiers & MacModifiers.control) != 0,
+                                locked: (viewModel.lockedModifiers & MacModifiers.control) != 0,
+                                onRelease: { viewModel.endModifierHold(MacModifiers.control) }
                             ) { _ in
-                                viewModel.toggleStickyModifier(MacModifiers.control)
+                                viewModel.beginModifierHold(MacModifiers.control)
                             }
                             IOSSimKeyCap(
                                 label: "⌥",
                                 subtitle: "Opt",
-                                active: (viewModel.stickyModifiers & MacModifiers.option) != 0
+                                active: (viewModel.stickyModifiers & MacModifiers.option) != 0,
+                                locked: (viewModel.lockedModifiers & MacModifiers.option) != 0,
+                                onRelease: { viewModel.endModifierHold(MacModifiers.option) }
                             ) { _ in
-                                viewModel.toggleStickyModifier(MacModifiers.option)
+                                viewModel.beginModifierHold(MacModifiers.option)
                             }
                             IOSSimKeyCap(
                                 label: "⇧",
                                 subtitle: "Shift",
-                                active: (viewModel.stickyModifiers & MacModifiers.shift) != 0
+                                active: (viewModel.stickyModifiers & MacModifiers.shift) != 0,
+                                locked: (viewModel.lockedModifiers & MacModifiers.shift) != 0,
+                                onRelease: { viewModel.endModifierHold(MacModifiers.shift) }
                             ) { _ in
-                                viewModel.toggleStickyModifier(MacModifiers.shift)
+                                viewModel.beginModifierHold(MacModifiers.shift)
                             }
                             IOSSimKeyCap(label: "Home") { rep in
                                 viewModel.sendKeyTap(keyCode: MacKeyCodes.home, isRepeat: rep)
@@ -3604,8 +3652,8 @@ private struct MacKeyboardAndIMEDock: View {
                             IOSSimKeyCap(label: "⌘X", subtitle: L10n.t("kbd.cut")) { _ in
                                 viewModel.sendKeyTap(keyCode: MacKeyCodes.x, explicitModifiers: MacModifiers.command)
                             }
-                            IOSSimKeyCap(label: "⌘Z", subtitle: L10n.t("kbd.undo")) { _ in
-                                viewModel.sendKeyTap(keyCode: MacKeyCodes.z, explicitModifiers: MacModifiers.command)
+                            IOSSimKeyCap(label: "⌘Z", subtitle: L10n.t("kbd.undo"), repeatable: true) { rep in
+                                viewModel.sendKeyTap(keyCode: MacKeyCodes.z, explicitModifiers: MacModifiers.command, isRepeat: rep)
                             }
                             IOSSimKeyCap(
                                 label: "PgDn",
@@ -3681,10 +3729,11 @@ private struct MacKeyboardAndIMEDock: View {
                             IOSSimKeyCap(label: "⌘]", subtitle: L10n.t("kbd.forward")) { _ in
                                 viewModel.sendKeyTap(keyCode: MacKeyCodes.rightBracket, explicitModifiers: MacModifiers.command)
                             }
-                            IOSSimKeyCap(label: "⌘⇧Z", subtitle: L10n.t("kbd.redo")) { _ in
+                            IOSSimKeyCap(label: "⌘⇧Z", subtitle: L10n.t("kbd.redo"), repeatable: true) { rep in
                                 viewModel.sendKeyTap(
                                     keyCode: MacKeyCodes.z,
-                                    explicitModifiers: MacModifiers.command | MacModifiers.shift
+                                    explicitModifiers: MacModifiers.command | MacModifiers.shift,
+                                    isRepeat: rep
                                 )
                             }
                             IOSSimKeyCap(label: "⌘Q", subtitle: L10n.t("kbd.quit_app")) { _ in
@@ -3705,6 +3754,7 @@ private struct IOSSimKeyCap: View {
     let label: String
     var subtitle: String? = nil
     var active: Bool = false
+    var locked: Bool = false
     var emphasized: Bool = false
     var repeatable: Bool = false
     var height: CGFloat = 39
@@ -3713,7 +3763,23 @@ private struct IOSSimKeyCap: View {
 
     @State private var isPressed = false
     @State private var repeatTask: Task<Void, Never>?
-    @GestureState private var isTouchActive = false
+
+    private func handlePressBegan() {
+        guard !isPressed else { return }
+        isPressed = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onTrigger(false)
+        if repeatable {
+            repeatTask?.cancel()
+            repeatTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(360))
+                while !Task.isCancelled {
+                    onTrigger(true)
+                    try? await Task.sleep(for: .milliseconds(55))
+                }
+            }
+        }
+    }
 
     private func finishPress() {
         let wasPressed = isPressed
@@ -3729,23 +3795,33 @@ private struct IOSSimKeyCap: View {
         let bgColor: Color = active
             ? OpenUUTheme.primaryCTA
             : (isPressed ? Color(red: 58 / 255, green: 58 / 255, blue: 68 / 255) : (emphasized ? OpenUUTheme.elevated : OpenUUTheme.keycap))
-        let borderColor: Color = active
-            ? OpenUUTheme.primaryCTA
-            : (emphasized ? OpenUUTheme.popoverBorder : OpenUUTheme.hairline)
+        let borderColor: Color = locked
+            ? OpenUUTheme.liveDot
+            : (active ? OpenUUTheme.primaryCTA : (emphasized ? OpenUUTheme.popoverBorder : OpenUUTheme.hairline))
         let fgColor: Color = active ? OpenUUTheme.background : OpenUUTheme.textPrimary
         let subColor: Color = active ? OpenUUTheme.background.opacity(0.72) : OpenUUTheme.textSecondary
 
-        VStack(spacing: 1) {
-            Text(label)
-                .font(.system(size: subtitle == nil ? 12 : 11.5, weight: subtitle == nil ? .medium : .semibold))
-                .foregroundStyle(fgColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.system(size: 9))
-                    .foregroundStyle(subColor)
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 1) {
+                Text(label)
+                    .font(.system(size: subtitle == nil ? 12 : 11.5, weight: subtitle == nil ? .medium : .semibold))
+                    .foregroundStyle(fgColor)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 9))
+                        .foregroundStyle(subColor)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if locked {
+                Circle()
+                    .fill(OpenUUTheme.liveDot)
+                    .frame(width: 5.5, height: 5.5)
+                    .padding(4)
             }
         }
         .frame(maxWidth: .infinity)
@@ -3753,41 +3829,83 @@ private struct IOSSimKeyCap: View {
         .background(bgColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(borderColor, lineWidth: 0.5)
+                .stroke(borderColor, lineWidth: locked ? 1.25 : 0.5)
         )
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .updating($isTouchActive) { _, state, _ in
-                    state = true
-                }
-                .onChanged { _ in
-                    guard !isPressed else { return }
-                    isPressed = true
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onTrigger(false)
-                    if repeatable {
-                        repeatTask?.cancel()
-                        repeatTask = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(360))
-                            while !Task.isCancelled {
-                                onTrigger(true)
-                                try? await Task.sleep(for: .milliseconds(55))
-                            }
-                        }
-                    }
-                }
-                .onEnded { _ in
-                    finishPress()
-                }
+        .overlay(
+            IOSMultiTouchKeyCapOverlay(
+                onTouchDown: { handlePressBegan() },
+                onTouchUp: { finishPress() }
+            )
         )
-        .onChange(of: isTouchActive) { _, activeNow in
-            if !activeNow && isPressed {
-                finishPress()
-            }
-        }
         .onDisappear {
             finishPress()
+        }
+    }
+}
+
+/// Direct UIKit `UITouch` overlay (`isExclusiveTouch = false`) so holding `⌘`/`⌃`/`⌥`/`⇧` with one finger
+/// never blocks simultaneous taps on sibling `IOSSimKeyCap` buttons, the iOS soft keyboard, or the remote canvas,
+/// and never drops prematurely if the holding thumb rolls slightly.
+private struct IOSMultiTouchKeyCapOverlay: UIViewRepresentable {
+    let onTouchDown: () -> Void
+    let onTouchUp: () -> Void
+
+    func makeUIView(context: Context) -> TouchView {
+        let v = TouchView()
+        v.onTouchDown = onTouchDown
+        v.onTouchUp = onTouchUp
+        return v
+    }
+
+    func updateUIView(_ uiView: TouchView, context: Context) {
+        uiView.onTouchDown = onTouchDown
+        uiView.onTouchUp = onTouchUp
+    }
+
+    final class TouchView: UIView {
+        var onTouchDown: (() -> Void)?
+        var onTouchUp: (() -> Void)?
+        private weak var trackedTouch: UITouch?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isMultipleTouchEnabled = true
+            isExclusiveTouch = false
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if trackedTouch == nil, let first = touches.first {
+                trackedTouch = first
+                onTouchDown?()
+            }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let tracked = trackedTouch, touches.contains(tracked) {
+                trackedTouch = nil
+                onTouchUp?()
+            }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let tracked = trackedTouch, touches.contains(tracked) {
+                trackedTouch = nil
+                onTouchUp?()
+            }
+        }
+
+        override func willMove(toWindow newWindow: UIWindow?) {
+            if newWindow == nil && trackedTouch != nil {
+                trackedTouch = nil
+                onTouchUp?()
+            }
+            super.willMove(toWindow: newWindow)
         }
     }
 }

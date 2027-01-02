@@ -66,6 +66,7 @@ struct X11Inner {
     redirected_windows: HashSet<Window>,
     composite_available: bool,
     scratch_keycode: u8,
+    explicit_held_mods: u8, // bit 0=Shift(50), bit 1=Ctrl(37), bit 2=Alt(64), bit 3=Meta(133)
 }
 
 pub struct X11HostBackend {
@@ -99,6 +100,7 @@ impl X11HostBackend {
                 redirected_windows: HashSet::new(),
                 composite_available,
                 scratch_keycode,
+                explicit_held_mods: 0,
             }),
         })
     }
@@ -465,25 +467,40 @@ impl X11HostBackend {
         let Some(x_kc) = cg_keycode_to_x11_keycode(cg_keycode) else {
             return;
         };
-        let Ok(g) = self.inner.lock() else {
+        let Ok(mut g) = self.inner.lock() else {
             return;
         };
 
         let (shift, ctrl, alt, meta) = normalize_host_modifiers_for_linux(cg_keycode, wire_modifiers);
         // X11 modifier keycodes (`evdev + 8`): Shift_L=50, Control_L=37, Alt_L=64, Super_L=133
-        let is_mod_self = matches!(x_kc, 50 | 62 | 37 | 105 | 64 | 108 | 133 | 134);
+        let mod_bit: u8 = match x_kc {
+            50 | 62 => 1,
+            37 | 105 => 2,
+            64 | 108 => 4,
+            133 | 134 => 8,
+            _ => 0,
+        };
+        let is_mod_self = mod_bit != 0;
+        if is_mod_self {
+            if is_down {
+                g.explicit_held_mods |= mod_bit;
+            } else {
+                g.explicit_held_mods &= !mod_bit;
+            }
+        }
+        let held = g.explicit_held_mods;
 
         if is_down && !is_mod_self {
-            if ctrl {
+            if ctrl && (held & 2) == 0 {
                 let _ = g.conn.xtest_fake_input(2, 37, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if shift {
+            if shift && (held & 1) == 0 {
                 let _ = g.conn.xtest_fake_input(2, 50, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if alt {
+            if alt && (held & 4) == 0 {
                 let _ = g.conn.xtest_fake_input(2, 64, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if meta {
+            if meta && (held & 8) == 0 {
                 let _ = g.conn.xtest_fake_input(2, 133, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
             if is_repeat {
@@ -502,16 +519,16 @@ impl X11HostBackend {
             .xtest_fake_input(ev_type, x_kc, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
 
         if !is_down && !is_mod_self {
-            if meta {
+            if meta && (held & 8) == 0 {
                 let _ = g.conn.xtest_fake_input(3, 133, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if alt {
+            if alt && (held & 4) == 0 {
                 let _ = g.conn.xtest_fake_input(3, 64, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if shift {
+            if shift && (held & 1) == 0 {
                 let _ = g.conn.xtest_fake_input(3, 50, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
-            if ctrl {
+            if ctrl && (held & 2) == 0 {
                 let _ = g.conn.xtest_fake_input(3, 37, x11rb::CURRENT_TIME, g.root, 0, 0, 0);
             }
         }

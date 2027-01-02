@@ -4,6 +4,46 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.14.0-exp.7] - 2027-01-02 (Beta Pre-release)
+
+### English
+
+**Beta update (`exp.7`) adding full mobile modifier & combo-key support across iOS, Android, and Mobile Web — supporting multi-touch press-and-hold (`⌘ / ⌃ / ⌥ / ⇧`) for continuous keyboard chords, `⌘+Tab` App Switcher navigation, and modified mouse clicks/drags/scrolls, single-tap one-shot latch + double-tap modifier lock, direct shortcut pass-through under Chinese Pinyin / CJK soft keyboards without switching to English, and persistent held-modifier tracking across macOS, Windows, and Linux Hosts — alongside `40%–150%` ultra-wide mobile View Density (`exp.6`) and all `v0.14.0` Beta features.**
+
+> **Important:** Please update **both the mobile Client (iOS / Android / Web) and the desktop Host (macOS / Windows / Linux)** to `v0.14.0-exp.7` for true remote modifier key-down holding, Windows modified mouse/scroll injection, and CJK IME shortcut pass-through.
+
+#### What's New & Improved in `v0.14.0-exp.7`
+- **Multi-Touch Modifier Hold, Single-Tap One-Shot & Double-Tap Lock (`iOS`, `Android`, `Mobile Web`).** Upgraded mobile `⌘ / ⌃ / ⌥ / ⇧` keys from single-use sticky toggles to a unified 3-mode controller:
+  - **Hold (`按住不放`):** Holding one or more modifiers with one hand keeps them active across consecutive soft-keyboard keys, auxiliary keys (`⌘+Tab` App Switcher selection, repeated `⌘+Z` / arrows / delete), and canvas pointer clicks/drags/scrolls (`⌘+Click` multi-select, `⇧+Click` range-select, `⌥+Drag` duplicate, `⌘/Ctrl+Scroll` zoom), releasing automatically when your finger lifts. Backed by direct UIKit multi-touch (`isExclusiveTouch = false`) on iOS, pointer-ID tracking immune to minor thumb roll on Android, and new `⌘ / ⌃ / ⌥ / ⇧` modifier keys in the Mobile Web input bar (plus hold-to-repeat on `⌘Z` and `⌘⇧Z`).
+  - **Single-Tap (`One-Shot`) & Double-Tap (`Lock`):** Quick tap (`< 280 ms`) arms a one-shot modifier for the next key or mouse click; double-tap (`<= 420 ms`) locks the modifier on (indicated by a green lock dot and border) for one-handed multi-select or repeated shortcuts until tapped again.
+- **Direct Shortcut Pass-Through Under Chinese Pinyin / CJK Soft Keyboards (`iOS`, `Android`, `Mobile Web`).** When `⌘`, `⌃`, or `⌥` is held, latched, or locked, pressing a letter key on a Chinese Pinyin (or CJK) soft keyboard now intercepts the pre-composition character (`setMarkedText` on iOS, single-character `ComposingSpan` + `restartInput` flush on Android, `beforeinput` on Web) and fires the desktop shortcut (`⌘C`, `⌘V`, `⌘A`, `⌘Z`, `⌘F`, `⌘S`, etc.) immediately instead of opening the Pinyin candidate bar — also mapping common CJK fullwidth punctuation (`⌘+，` Settings, `⌘+【/】` Back/Forward, `⌘+。` Stop).
+- **Persistent Held Modifiers, Windows Modified Mouse/Scroll & Zero-Stuck-Key Safeguards (`macOS`, `Windows`, `Linux`).** Added `explicitHeldModifiers` tracking in `InputInjector.swift` (macOS), `InputInjector.cs` (Windows), and `x11_backend.rs` (Linux) so intermediate key-ups or mouse-ups never prematurely drop a modifier the user is still physically holding. Holding `⌘` from mobile while controlling Windows/Linux maps cleanly to held `Ctrl` (never triggering `VK_LWIN` / Windows Start Menu), Windows Hosts now apply `Ctrl / Shift / Alt` modifiers to remote mouse clicks/drags and scroll wheels, and both Client and Host automatically release any held modifiers on backgrounding, keyboard close, or session disconnect.
+
+#### `v0.14.0` Beta Feature Highlights (Carried Forward from `exp.1`–`exp.6`)
+- **`40%–150%` Ultra-Wide Mobile View Density & Smart Width Preservation (`exp.6`).** Lowered mobile View Density floor to `40%` (`~1075 pt` portrait / `~2270 pt` landscape) with a one-tap `Ultra 60%` preset, `Auto` height-overflow width preservation, `3200 pt` Host logical width ceiling, and density-adaptive default terminal/editor font zoom.
+- **Full-Desktop Window Dragging, Titlebar Double-Click Zoom, WAN-Burst Drag Pacing & Detached Top Control Bar (`exp.4`–`exp.5`).** Dedicated `.hidSystemState` mouse event source with paired `mouseEventNumber`, `22 ms` post-`mouseDown` drag-initiation settle for Electron/Chromium/custom-titlebar windows over WAN Relay, live Full-Desktop cursor sync, and detached top control bar by default.
+- **Windows Controller Typing & Lock-Screen (`Winlogon`) PIN/Password Input (`exp.3`, [#109](https://github.com/onekb/OpenUU/issues/109)).** Restored printable character & IME commits through `ImeTextSink` on Windows Controllers and added hardware VK/scancode credential typing on Windows `Winlogon` Lock Screens.
+- **WeChat / Remote-App File Drag-Out, Cloud Direct-IP Backup Relays, Native Folder Drag-Out / Drop-In, Key-Hold Auto-Repeat & `A → B → A` Clipboard Sync (`exp.1`–`exp.2`, #99).**
+
+### 简体中文
+
+**Beta 更新版（`exp.7`）：为移动端（iOS、Android、Mobile Web）全面补齐组合键按住保持（Hold）、轻点单次组合（One-Shot）与双击常亮锁定（Lock）三态体验，支持多指按住修饰键连续触发快捷键、`⌘+Tab` 应用切换器停留选窗、配合触控点击/拖拽/滚轮多选缩放，以及中文拼音输入法下免切英文直接触发 `⌘C / ⌘V / ⌘A / ⌘Z` 等快捷键，并同步升级 macOS / Windows / Linux 被控端真实修饰键保持与防卡键保护；同时完整包含 `40% ~ 150%` 超广视野密度（`exp.6`）等 `v0.14.0` Beta 全部新特性。**
+
+> **升级提示：** 请将**移动端（iOS / Android / Web）与电脑被控端（macOS / Windows / Linux）同步更新至 `v0.14.0-exp.7`**，以完整启用远端修饰键真实按住保持、Windows 修饰鼠标点击/滚轮及中文输入法快捷键直通。
+
+#### `v0.14.0-exp.7` 核心改进
+- **修饰键「长按保持 + 轻点单次 + 双击锁定」与多指并发（`iOS`、`Android`、`Mobile Web`）。** 将屏幕 `⌘ / ⌃ / ⌥ / ⇧` 从原本仅生效 1 次的单发开关升级为完整三态交互：
+  - **长按不松手（Hold）：** 左手按住一个或多个修饰键不放时，右手可连续按多个软键盘字母、辅助键（如按住 `⌘` 连续按 `Tab` 停留在应用切换器选窗口、连续按 `Z` / 方向键 / 删除键）或配合画面点击/拖拽/滚轮（`⌘+点击` 多选文件、`⇧+点击` 连选、`⌥+拖拽` 复制、`⌘/Ctrl+滚轮` 缩放），松手自动释放；iOS 采用原生 `UIKit` 独立多点触控层（`isExclusiveTouch = false`）、Android 采用按 `PointerId` 持续追踪防微晃断触，Mobile Web 底部输入栏同步新增 `⌘ / ⌃ / ⌥ / ⇧` 键，并为 `⌘Z` / `⌘⇧Z` 补齐长按连发。
+  - **轻点单次 & 双击锁定（Lock）：** 轻点 1 次对下一次按键或鼠标点击生效后自动熄灭；420ms 内双击进入常亮锁定（键帽右上角显示绿色锁定圆点与高亮边框），便于单手连续多选或连续按快捷键，再点 1 次即可解除。
+- **中文拼音输入法下快捷键直通，无需手动切英文键盘（`iOS`、`Android`、`Mobile Web`）。** 当 `⌘`、`⌃` 或 `⌥` 处于按住、点亮或锁定状态时，在中文拼音软键盘下按字母键会在进入拼音候选框前即时拦截（iOS `setMarkedText` 拦截、Android 单字符 `ComposingSpan` 拦截并 `restartInput` 清空拼音缓冲、Web `beforeinput` 拦截），直接触发 `⌘C`、`⌘V`、`⌘A`、`⌘Z`、`⌘F`、`⌘S` 等桌面快捷键；同时兼容中文全角标点映射（如 `⌘+，` 打开设置、`⌘+【/】` 前进后退、`⌘+。` 停止）。
+- **被控端真实修饰键保持、Windows 修饰鼠标/滚轮补齐与防卡键保护（`macOS`、`Windows`、`Linux`）。** 三大桌面被控端均新增 `explicitHeldModifiers` 物理按住跟踪，按住修饰键期间按完子键或点击鼠标不会误将仍在按住的修饰键提前释放；控制 Windows / Linux 主机时按住移动端 `⌘` 自动映射为保持 `Ctrl`（绝不误弹 Windows 开始菜单），并为 Windows 被控端补齐 `Ctrl / Shift / Alt + 鼠标点击/拖拽/滚轮` 注入；切后台、收起键盘或断线时双端自动兜底释放，杜绝卡键。
+
+#### `v0.14.0` Beta 核心特性汇总（承接自 `exp.1`–`exp.6`）
+- **移动端视野密度下探至 `40% ~ 150%` 与低密度智能保宽（`exp.6`）。** 新增「超广 60%」快捷档位、低密度智能保宽策略、`3200pt` 被控端逻辑宽度上限及终端/编辑器默认字号随密度自动退让。
+- **全屏远程窗口拖拽、双击标题栏放大、广域网突发包起拖时序保护与顶部控制条默认外置防遮挡（`exp.4`–`exp.5`）。** 独立 `.hidSystemState` 鼠标事件源与 `22ms` 起拖保护，彻底解决广域网中继下 Electron / 自定义标题栏窗口拖拽问题。
+- **Windows 控制端打字与被控端锁屏（`Winlogon`）PIN / 密码输入修复（`exp.3`，[#109](https://github.com/onekb/OpenUU/issues/109)）。**
+- **微信及远程应用文件拖出与跟随预览、云端裸 IP 备用中继、远程文件管理器原生文件夹拖出 / 拖入、长按连发与 `A → B → A` 剪贴板同步（`exp.1`–`exp.2`，#99）。**
+
 ## [v0.14.0-exp.6] - 2027-01-02 (Beta Pre-release)
 
 ### English

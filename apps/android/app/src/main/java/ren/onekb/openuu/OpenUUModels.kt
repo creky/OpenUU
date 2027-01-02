@@ -89,6 +89,10 @@ object MacKeyCodes {
     const val GRAVE = 50
     const val DELETE = 51
     const val ESCAPE = 53
+    const val LEFT_COMMAND = 55
+    const val LEFT_SHIFT = 56
+    const val LEFT_OPTION = 58
+    const val LEFT_CONTROL = 59
     const val F5 = 96
     const val F6 = 97
     const val F7 = 98
@@ -162,6 +166,27 @@ object MacKeyCodes {
             '/' -> SLASH to 0; '?' -> SLASH to MacModifiers.SHIFT
             '`' -> GRAVE to 0; '~' -> GRAVE to MacModifiers.SHIFT
             ' ' -> SPACE to 0
+            else -> null
+        }
+    }
+
+    /** Maps both ASCII characters and common CJK IME fullwidth punctuation when ⌘/⌃/⌥ is active. */
+    fun shortcutKeyAndShift(ch: Char): Pair<Int, Int>? {
+        asciiToKeyAndShift(ch)?.let { return it }
+        return when (ch) {
+            '，' -> COMMA to 0
+            '。' -> PERIOD to 0
+            '【', '「' -> LEFT_BRACKET to 0
+            '】', '」' -> RIGHT_BRACKET to 0
+            '；' -> SEMICOLON to 0
+            '：' -> SEMICOLON to MacModifiers.SHIFT
+            '、' -> BACKSLASH to 0
+            '？' -> SLASH to MacModifiers.SHIFT
+            '！' -> NUM_1 to MacModifiers.SHIFT
+            '（' -> NUM_9 to MacModifiers.SHIFT
+            '）' -> NUM_0 to MacModifiers.SHIFT
+            '—' -> MINUS to MacModifiers.SHIFT
+            '·' -> GRAVE to 0
             else -> null
         }
     }

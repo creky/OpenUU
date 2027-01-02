@@ -31,6 +31,7 @@ final class InputInjector: @unchecked Sendable {
         return src
     }()
     private var activeInjectedModifiers: CGEventFlags = []
+    private var explicitHeldModifiers: CGEventFlags = []
     private var activeModifiersUsedHIDTap: Bool = false
     private var activeModifiersPID: pid_t = 0
     private var savedHostCursorPosition: CGPoint?
@@ -396,6 +397,7 @@ final class InputInjector: @unchecked Sendable {
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.releaseHeldMouseButton()
+            self.explicitHeldModifiers = []
             self.releaseAllInjectedModifiers()
         }
     }
@@ -841,6 +843,7 @@ final class InputInjector: @unchecked Sendable {
                 keyCode == 48 /* Tab */
             let requiresHIDTap =
                 isSystemGlobalShortcut ||
+                (Self.isModifierKeyCode(keyCode) && activeModifiersUsedHIDTap) ||
                 (keyCode == 53 && isRemoteMouseButtonDown) ||
                 (isPopoverNavigationKey && hasOpenPopover)
             let useHIDTap = !silentMode || requiresHIDTap
@@ -1079,7 +1082,7 @@ final class InputInjector: @unchecked Sendable {
                 resetDragOutSessionState(captureBaseline: false)
             }
             if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
-                releaseAllInjectedModifiers()
+                restoreOrReleaseModifiersAfterAction(useHIDTap: true, pid: 0)
             }
             if type == 2 {
                 if cgButton == .left {
@@ -1826,7 +1829,7 @@ final class InputInjector: @unchecked Sendable {
             }
         }
         if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
-            releaseAllInjectedModifiers()
+            restoreOrReleaseModifiersAfterAction(useHIDTap: true, pid: 0)
         }
 
         // Proactively detect when the remote app (e.g. WeChat) populates macOS's `.drag` pasteboard as soon as
@@ -2092,6 +2095,14 @@ final class InputInjector: @unchecked Sendable {
         activeModifiersPID = 0
     }
 
+    private func restoreOrReleaseModifiersAfterAction(useHIDTap: Bool, pid: pid_t) {
+        if explicitHeldModifiers.isEmpty {
+            releaseAllInjectedModifiers()
+        } else {
+            transitionInjectedModifiers(to: explicitHeldModifiers, useHIDTap: useHIDTap, pid: pid)
+        }
+    }
+
     private func postInjectedKeyEvent(
         keyCode: CGKeyCode,
         isDown: Bool,
@@ -2103,19 +2114,24 @@ final class InputInjector: @unchecked Sendable {
         let cleanFlags = flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
         if Self.isModifierKeyCode(keyCode) {
             let ownFlag = Self.modifierFlag(for: keyCode)
+            if isDown {
+                explicitHeldModifiers.insert(ownFlag)
+            } else {
+                explicitHeldModifiers.remove(ownFlag)
+            }
             let nextFlags = isDown
                 ? activeInjectedModifiers.union(cleanFlags).union(ownFlag)
-                : cleanFlags.subtracting(ownFlag)
+                : explicitHeldModifiers.union(cleanFlags.subtracting(ownFlag))
             transitionInjectedModifiers(to: nextFlags, useHIDTap: useHIDTap, pid: pid)
             return
         }
 
         if isDown {
-            transitionInjectedModifiers(to: cleanFlags, useHIDTap: useHIDTap, pid: pid)
+            transitionInjectedModifiers(to: cleanFlags.union(explicitHeldModifiers), useHIDTap: useHIDTap, pid: pid)
         }
 
         if let ev = CGEvent(keyboardEventSource: privateEventSource, virtualKey: keyCode, keyDown: isDown) {
-            Self.applyModifierFlags(cleanFlags, to: ev, keyCode: keyCode)
+            Self.applyModifierFlags(cleanFlags.union(explicitHeldModifiers), to: ev, keyCode: keyCode)
             let autorepeat = InjectedKeyFlags.autorepeatFieldValue(
                 isDown: isDown,
                 isRepeat: isRepeat,
@@ -2134,10 +2150,10 @@ final class InputInjector: @unchecked Sendable {
 
         if !isDown {
             // Keep Command held across `⌘Tab` keyUp on HID tap so macOS App Switcher stays open until
-            // `FullDesktopSystemShortcutTap` sends explicit Left Command (`keyCode == 55`) release.
+            // `FullDesktopSystemShortcutTap` or mobile held-Command release sends explicit Left Command (`keyCode == 55`) release.
             let keepCmdForAppSwitcher = useHIDTap && keyCode == 48 /* Tab */ && cleanFlags.contains(.maskCommand)
             if !keepCmdForAppSwitcher && !activeInjectedModifiers.isEmpty {
-                releaseAllInjectedModifiers()
+                restoreOrReleaseModifiersAfterAction(useHIDTap: useHIDTap, pid: pid)
             }
         }
     }

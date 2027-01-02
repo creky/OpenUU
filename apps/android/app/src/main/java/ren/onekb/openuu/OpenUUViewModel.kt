@@ -369,6 +369,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     private val _stickyModifiers = MutableStateFlow(0)
     val stickyModifiers: StateFlow<Int> = _stickyModifiers.asStateFlow()
 
+    private val _lockedModifiers = MutableStateFlow(0)
+    val lockedModifiers: StateFlow<Int> = _lockedModifiers.asStateFlow()
+
+    private var heldModifiersMask: Int = 0
+    private var oneShotModifiersMask: Int = 0
+    private var modifierUsedWhileHeldMask: Int = 0
+    private var remoteHeldModifiersSentMask: Int = 0
+    private val modifierHoldJobs = mutableMapOf<Int, kotlinx.coroutines.Job>()
+    private val modifierPressStartAtMs = mutableMapOf<Int, Long>()
+    private val modifierLastOneShotTapAtMs = mutableMapOf<Int, Long>()
+
     private val _videoTelemetry = MutableStateFlow(VideoTelemetry())
     val videoTelemetry: StateFlow<VideoTelemetry> = _videoTelemetry.asStateFlow()
 
@@ -996,6 +1007,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     fun onControllerBackgrounded() {
         if (isAppInBackground) return
         isAppInBackground = true
+        releaseAllModifiers(sendRemoteUp = _connectionPhase.value.isConnected)
         autoReconnectJob?.cancel()
         autoReconnectJob = null
 
@@ -1085,7 +1097,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         lastSentViewportKey = ""
         lastSentStreamQuality = null
         lastQualityLink = ""
-        _stickyModifiers.value = 0
+        releaseAllModifiers(sendRemoteUp = false)
         _isReconnectingInWorkspace.value = true
         _statusMessage.value = status
     }
@@ -2150,12 +2162,169 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         )
     }
 
+    private fun isRemoteMacOsHost(): Boolean {
+        val os = _remotePeerOs.value.lowercase()
+        return os.isEmpty() || os.contains("mac") || os.contains("darwin")
+    }
+
+    private fun remoteModifierKeyCode(bit: Int): Int = when (bit) {
+        // On Windows/Linux Hosts, `⌘+<Key>` maps to `Ctrl+<Key>`; never send bare `VK_LWIN` (`55`) on hold.
+        MacModifiers.COMMAND -> if (isRemoteMacOsHost()) MacKeyCodes.LEFT_COMMAND else MacKeyCodes.LEFT_CONTROL
+        MacModifiers.CONTROL -> MacKeyCodes.LEFT_CONTROL
+        MacModifiers.OPTION -> MacKeyCodes.LEFT_OPTION
+        MacModifiers.SHIFT -> MacKeyCodes.LEFT_SHIFT
+        else -> 0
+    }
+
+    private fun recomputeStickyModifiers() {
+        val combined = heldModifiersMask or oneShotModifiersMask or _lockedModifiers.value
+        if (_stickyModifiers.value != combined) {
+            _stickyModifiers.value = combined
+        }
+    }
+
+    private fun sendRemoteModifierState(bit: Int, isDown: Boolean) {
+        val winId = activeWindowIdAtomic
+        if (runtimeHandle == 0L || winId == 0 || !_connectionPhase.value.isConnected) return
+        val kc = remoteModifierKeyCode(bit)
+        if (kc == 0) return
+        val mods = heldModifiersMask or oneShotModifiersMask or _lockedModifiers.value
+        OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, kc, isDown, false, mods)
+    }
+
+    private fun flushPendingRemoteHeldModifiersNow() {
+        if (heldModifiersMask == 0) return
+        val bits = intArrayOf(MacModifiers.COMMAND, MacModifiers.CONTROL, MacModifiers.OPTION, MacModifiers.SHIFT)
+        for (bit in bits) {
+            if ((heldModifiersMask and bit) != 0) {
+                modifierHoldJobs.remove(bit)?.cancel()
+                if ((remoteHeldModifiersSentMask and bit) == 0) {
+                    remoteHeldModifiersSentMask = remoteHeldModifiersSentMask or bit
+                    sendRemoteModifierState(bit, true)
+                }
+            }
+        }
+    }
+
+    fun beginModifierHold(bit: Int) {
+        if ((heldModifiersMask and bit) != 0) return
+        heldModifiersMask = heldModifiersMask or bit
+        modifierUsedWhileHeldMask = modifierUsedWhileHeldMask and bit.inv()
+        modifierPressStartAtMs[bit] = android.os.SystemClock.elapsedRealtime()
+        recomputeStickyModifiers()
+
+        modifierHoldJobs.remove(bit)?.cancel()
+        modifierHoldJobs[bit] = viewModelScope.launch {
+            delay(160L)
+            if ((heldModifiersMask and bit) != 0) {
+                modifierHoldJobs.remove(bit)
+                if ((remoteHeldModifiersSentMask and bit) == 0) {
+                    remoteHeldModifiersSentMask = remoteHeldModifiersSentMask or bit
+                    sendRemoteModifierState(bit, true)
+                }
+            }
+        }
+    }
+
+    fun endModifierHold(bit: Int) {
+        if ((heldModifiersMask and bit) == 0) return
+        heldModifiersMask = heldModifiersMask and bit.inv()
+        modifierHoldJobs.remove(bit)?.cancel()
+
+        val wasSentRemote = (remoteHeldModifiersSentMask and bit) != 0
+        if (wasSentRemote) {
+            remoteHeldModifiersSentMask = remoteHeldModifiersSentMask and bit.inv()
+        }
+
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val heldMs = nowMs - (modifierPressStartAtMs[bit] ?: nowMs)
+        val usedWhileHeld = (modifierUsedWhileHeldMask and bit) != 0
+        modifierUsedWhileHeldMask = modifierUsedWhileHeldMask and bit.inv()
+
+        if (usedWhileHeld || heldMs >= 280L) {
+            oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+            if (!usedWhileHeld && heldMs >= 280L && (_lockedModifiers.value and bit) != 0) {
+                _lockedModifiers.value = _lockedModifiers.value and bit.inv()
+            }
+        } else {
+            val curLocked = _lockedModifiers.value
+            if ((curLocked and bit) != 0) {
+                _lockedModifiers.value = curLocked and bit.inv()
+                oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+            } else if ((oneShotModifiersMask and bit) != 0) {
+                val prevTap = modifierLastOneShotTapAtMs[bit] ?: 0L
+                if (nowMs - prevTap <= 420L) {
+                    oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+                    _lockedModifiers.value = curLocked or bit
+                } else {
+                    oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+                }
+            } else {
+                oneShotModifiersMask = oneShotModifiersMask or bit
+                modifierLastOneShotTapAtMs[bit] = nowMs
+            }
+        }
+
+        recomputeStickyModifiers()
+        if (wasSentRemote) {
+            sendRemoteModifierState(bit, false)
+        }
+    }
+
     fun toggleStickyModifier(bit: Int) {
-        _stickyModifiers.value = _stickyModifiers.value xor bit
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val curLocked = _lockedModifiers.value
+        if ((curLocked and bit) != 0) {
+            _lockedModifiers.value = curLocked and bit.inv()
+            oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+        } else if ((oneShotModifiersMask and bit) != 0) {
+            if (nowMs - (modifierLastOneShotTapAtMs[bit] ?: 0L) <= 420L) {
+                oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+                _lockedModifiers.value = curLocked or bit
+            } else {
+                oneShotModifiersMask = oneShotModifiersMask and bit.inv()
+            }
+        } else {
+            oneShotModifiersMask = oneShotModifiersMask or bit
+            modifierLastOneShotTapAtMs[bit] = nowMs
+        }
+        recomputeStickyModifiers()
+    }
+
+    fun releaseAllModifiers(sendRemoteUp: Boolean = true) {
+        for (job in modifierHoldJobs.values) {
+            job.cancel()
+        }
+        modifierHoldJobs.clear()
+        val toRelease = remoteHeldModifiersSentMask
+        remoteHeldModifiersSentMask = 0
+        heldModifiersMask = 0
+        oneShotModifiersMask = 0
+        _lockedModifiers.value = 0
+        modifierUsedWhileHeldMask = 0
+        _stickyModifiers.value = 0
+        if (sendRemoteUp && toRelease != 0 && _connectionPhase.value.isConnected) {
+            val bits = intArrayOf(MacModifiers.SHIFT, MacModifiers.OPTION, MacModifiers.CONTROL, MacModifiers.COMMAND)
+            for (bit in bits) {
+                if ((toRelease and bit) != 0) {
+                    sendRemoteModifierState(bit, false)
+                }
+            }
+        }
+    }
+
+    private fun consumeModifiersForAction(preserveOneShot: Boolean) {
+        if (heldModifiersMask != 0) {
+            modifierUsedWhileHeldMask = modifierUsedWhileHeldMask or heldModifiersMask
+        }
+        if (!preserveOneShot && oneShotModifiersMask != 0) {
+            oneShotModifiersMask = 0
+        }
+        recomputeStickyModifiers()
     }
 
     fun clearStickyModifiers() {
-        _stickyModifiers.value = 0
+        releaseAllModifiers(sendRemoteUp = true)
     }
 
     fun dismissNotificationBanner() {
@@ -2194,6 +2363,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         clickCount: Int
     ) {
         if (runtimeHandle == 0L || popoverWindowId == 0) return
+        if (eventType == 1 && _stickyModifiers.value != 0) {
+            flushPendingRemoteHeldModifiersNow()
+            if (heldModifiersMask != 0) {
+                modifierUsedWhileHeldMask = modifierUsedWhileHeldMask or heldModifiersMask
+            }
+        }
         val mods = _stickyModifiers.value
         if (eventType == 1) {
             dragTargetWindowId = popoverWindowId
@@ -2214,6 +2389,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             clickCount,
             mods
         )
+        if (eventType == 2 && mods != 0) {
+            consumeModifiersForAction(preserveOneShot = false)
+        }
     }
 
     fun sendPopoverScrollDirect(
@@ -2254,6 +2432,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val rawPy = ny * parentH
         val px = nx.coerceIn(0f, 1f) * parentW
         val py = ny.coerceIn(0f, 1f) * parentH
+        if (eventType == 1 && _stickyModifiers.value != 0) {
+            flushPendingRemoteHeldModifiersNow()
+            if (heldModifiersMask != 0) {
+                modifierUsedWhileHeldMask = modifierUsedWhileHeldMask or heldModifiersMask
+            }
+        }
         val mods = _stickyModifiers.value
 
         // Keep MOUSE_DRAG (3) and MOUSE_UP (2) routed to the same target window that received MOUSE_DOWN (1)
@@ -2278,6 +2462,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                 clickCount,
                 mods
             )
+            if (eventType == 2 && mods != 0) {
+                consumeModifiersForAction(preserveOneShot = false)
+            }
             return
         }
 
@@ -2305,6 +2492,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
                 clickCount,
                 mods
             )
+            if (eventType == 2 && mods != 0) {
+                consumeModifiersForAction(preserveOneShot = false)
+            }
             return
         }
 
@@ -2314,6 +2504,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             dragTargetRelY = 0f
         }
         sendMouseLogical(px, py, eventType, button, clickCount, mods)
+        if (eventType == 2 && mods != 0) {
+            consumeModifiersForAction(preserveOneShot = false)
+        }
     }
 
     fun sendMouseLogical(
@@ -2353,6 +2546,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val rawPy = ny * parentH
         val px = nx.coerceIn(0f, 1f) * parentW
         val py = ny.coerceIn(0f, 1f) * parentH
+        if (_stickyModifiers.value != 0) {
+            flushPendingRemoteHeldModifiersNow()
+            if (heldModifiersMask != 0) {
+                modifierUsedWhileHeldMask = modifierUsedWhileHeldMask or heldModifiersMask
+            }
+        }
         val mods = _stickyModifiers.value
 
         val hitPopover = _activePopovers.value.asReversed().firstOrNull { pop ->
@@ -2406,8 +2605,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun clearStickyModifiersIfNeeded() {
-        if (_stickyModifiers.value != 0) {
-            _stickyModifiers.value = 0
+        if (oneShotModifiersMask != 0) {
+            oneShotModifiersMask = 0
+            recomputeStickyModifiers()
         }
     }
 
@@ -2419,21 +2619,39 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     ) {
         val winId = activeWindowIdAtomic
         if (runtimeHandle == 0L || winId == 0) return
-        val mods = explicitModifiers ?: _stickyModifiers.value
+        if (explicitModifiers == null && heldModifiersMask != 0) {
+            flushPendingRemoteHeldModifiersNow()
+        }
+        val mods = if (explicitModifiers != null) {
+            explicitModifiers or heldModifiersMask or _lockedModifiers.value
+        } else {
+            _stickyModifiers.value
+        }
         OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, keyCode, true, isRepeat, mods)
         OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, keyCode, false, false, mods)
-        if (!preserveStickyModifiers && !isRepeat && explicitModifiers == null && _stickyModifiers.value != 0) {
-            _stickyModifiers.value = 0
+        if (!isRepeat) {
+            if (explicitModifiers == null) {
+                consumeModifiersForAction(preserveOneShot = preserveStickyModifiers)
+            } else if (heldModifiersMask != 0) {
+                modifierUsedWhileHeldMask = modifierUsedWhileHeldMask or heldModifiersMask
+            }
         }
     }
 
     fun sendKeyEvent(keyCode: Int, isDown: Boolean, isRepeat: Boolean = false, explicitModifiers: Int? = null) {
         val winId = activeWindowIdAtomic
         if (runtimeHandle == 0L || winId == 0) return
-        val mods = explicitModifiers ?: _stickyModifiers.value
+        if (isDown && explicitModifiers == null && heldModifiersMask != 0) {
+            flushPendingRemoteHeldModifiersNow()
+        }
+        val mods = if (explicitModifiers != null) {
+            explicitModifiers or heldModifiersMask or _lockedModifiers.value
+        } else {
+            _stickyModifiers.value
+        }
         OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, keyCode, isDown, isRepeat, mods)
-        if (!isDown && explicitModifiers == null && _stickyModifiers.value != 0) {
-            _stickyModifiers.value = 0
+        if (!isDown && explicitModifiers == null) {
+            consumeModifiersForAction(preserveOneShot = false)
         }
     }
 
@@ -2446,7 +2664,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     /**
      * Processes committed text directly from the mobile soft keyboard (IME) without requiring
      * a local staging input box:
-     * - If sticky modifiers (⌘/⌃/⌥/⇧) are latched and a single ASCII char is typed, triggers the Mac shortcut.
+     * - If modifiers (⌘/⌃/⌥/⇧) are held, locked, or latched and a single shortcut char is typed, triggers the shortcut.
      * - Routes Return/Enter, Tab, Backspace, and standalone Space to real Mac virtual key codes.
      * - Streams CJK/words/emoji/symbols directly via `sendTextCommit`.
      */
@@ -2454,11 +2672,24 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         if (rawText.isEmpty()) return
         val activeMods = _stickyModifiers.value
         if (activeMods != 0 && rawText.length == 1) {
-            val mapped = MacKeyCodes.asciiToKeyAndShift(rawText[0])
+            val hasCmdCtrlOpt = (activeMods and (MacModifiers.COMMAND or MacModifiers.CONTROL or MacModifiers.OPTION)) != 0
+            val mapped = if (hasCmdCtrlOpt) {
+                MacKeyCodes.shortcutKeyAndShift(rawText[0])
+            } else {
+                MacKeyCodes.asciiToKeyAndShift(rawText[0])
+            }
             if (mapped != null) {
+                if (heldModifiersMask != 0) {
+                    flushPendingRemoteHeldModifiersNow()
+                }
                 val (code, extraShift) = mapped
-                sendKeyTap(code, activeMods or extraShift)
-                _stickyModifiers.value = 0
+                val mods = activeMods or extraShift
+                val winId = activeWindowIdAtomic
+                if (runtimeHandle != 0L && winId != 0) {
+                    OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, code, true, false, mods)
+                    OpenUUNativeBridge.nativeSendKeyEvent(runtimeHandle, winId, code, false, false, mods)
+                }
+                consumeModifiersForAction(preserveOneShot = false)
                 return
             }
         }

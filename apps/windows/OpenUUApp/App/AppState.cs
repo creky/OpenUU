@@ -2016,6 +2016,7 @@ public sealed class AppState : ObservableBase, IDisposable
             return;
         }
 
+        InputInjector.ReleaseSessionInput();
         MobileViewport.RestoreAll();
         CaptureManager.StopAll();
         ActiveStreamCount = 0;
@@ -2032,6 +2033,7 @@ public sealed class AppState : ObservableBase, IDisposable
 
     public void StopAllHostStreams()
     {
+        InputInjector.ReleaseSessionInput();
         CaptureManager.StopAll();
         ActiveStreamCount = 0;
         HostBridge.SendWindowTopology(Array.Empty<WindowTopologyItem>());

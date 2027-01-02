@@ -198,7 +198,7 @@ impl CoreBridge {
         self.rx.clone()
     }
 
-    pub const PRERELEASE_TAG: &'static str = "exp.6";
+    pub const PRERELEASE_TAG: &'static str = "exp.7";
 
     pub fn core_version() -> String {
         let base = unsafe {
