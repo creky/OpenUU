@@ -7,11 +7,11 @@
   <meta name="theme-color" content="#0e0e10" />
   <meta name="color-scheme" content="dark" />
   <meta name="description" content="OpenUU Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
-  <link rel="manifest" href="./manifest.webmanifest?v=0.14.0-exp.5" />
+  <link rel="manifest" href="./manifest.webmanifest?v=0.14.0-exp.6" />
   <link rel="icon" href="/favicon.ico" sizes="48x48" />
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.14.0-exp.5" />
+  <link rel="stylesheet" href="./styles.css?v=0.14.0-exp.6" />
 </head>
 <body>
   <!-- ======================================================================
@@ -24,7 +24,7 @@
         <span>OpenUU Web</span>
       </a>
       <span class="ver-badge-group">
-        <span class="ver-num">v0.14.0-exp.5</span>
+        <span class="ver-num">v0.14.0-exp.6</span>
         <span class="beta-tag">BETA</span>
       </span>
     </div>
@@ -69,6 +69,8 @@
           <span id="layout-fit-label" class="tb-label" data-i18n="layoutFitOff">原窗口布局</span>
         </button>
         <select id="sel-snug-density" class="select-pill" aria-label="Snug Density" hidden>
+          <option value="45" data-i18n="snugPanorama">密度：全景 45%</option>
+          <option value="60" data-i18n="snugUltra">密度：超广 60%</option>
           <option value="85" data-i18n="snugCompact">密度：紧凑 85%</option>
           <option value="100" selected data-i18n="snugStandard">密度：标准 100%</option>
           <option value="125" data-i18n="snugLarge">密度：大字 125%</option>
@@ -374,6 +376,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.14.0-exp.5"></script>
+  <script type="module" src="./app.js?v=0.14.0-exp.6"></script>
 </body>
 </html>

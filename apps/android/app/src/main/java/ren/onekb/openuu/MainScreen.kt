@@ -2110,7 +2110,7 @@ private fun SettingsAndLogsSheet(
                         }
                     }
 
-                    // View Density (75% - 150%)
+                    // View Density (40% - 150%)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2128,7 +2128,7 @@ private fun SettingsAndLogsSheet(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             OutlinedButton(
                                 onClick = { viewModel.adjustWindowDensity(-5) },
-                                enabled = winDensityPct > 75,
+                                enabled = winDensityPct > 40,
                                 shape = RoundedCornerShape(7.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                             ) { Text("−", color = TextPrimary) }

@@ -6,8 +6,8 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.14.0-exp.5";
-import { RemoteToolsController } from "./tools.js?v=0.14.0-exp.5";
+import { detectLang, setLang, t } from "./i18n.js?v=0.14.0-exp.6";
+import { RemoteToolsController } from "./tools.js?v=0.14.0-exp.6";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -15,23 +15,23 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.14.0-exp.5";
+} from "./keymap.js?v=0.14.0-exp.6";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.14.0-exp.5";
+} from "./media.js?v=0.14.0-exp.6";
 import {
   ENHANCE_STORAGE_KEY,
   normalizeEnhanceLevel,
   paintVideoSource,
-} from "./enhance.js?v=0.14.0-exp.5";
+} from "./enhance.js?v=0.14.0-exp.6";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.14.0-exp.5";
+} from "./transport.js?v=0.14.0-exp.6";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
@@ -559,12 +559,13 @@ function syncMobileViewportToHost(force = false) {
     h: rawH,
   };
   const deviceKind = Math.min(chosen.w, chosen.h) >= 580 ? "tablet" : "phone";
-  const pct = Math.min(150, Math.max(75, Number(state.snugDensityPct) || 100));
+  const pct = Math.min(150, Math.max(40, Number(state.snugDensityPct) || 100));
+  const heightPolicy = pct < 95 ? 1 : 0;
   const baseW = deviceKind === "tablet"
     ? Math.max(640, chosen.w / 1.24)
     : (isLand ? Math.max(760, 430 / Math.max(0.36, chosen.h / Math.max(chosen.w, 1))) : 430);
   const preferredBaseWidth = Math.max(300, Math.round((baseW * 100) / pct));
-  const key = `en:${Math.round(chosen.w)}x${Math.round(chosen.h)}:p=${preferredBaseWidth}:w=${targetWin}`;
+  const key = `en:${Math.round(chosen.w)}x${Math.round(chosen.h)}:p=${preferredBaseWidth}:hp=${heightPolicy}:w=${targetWin}`;
   if (!force && key === state.lastViewportKey) return;
   state.lastViewportKey = key;
 
@@ -577,7 +578,7 @@ function syncMobileViewportToHost(force = false) {
     preferred_base_width: preferredBaseWidth,
     device_kind: deviceKind,
     target_window_id: targetWin,
-    height_overflow_policy: 0,
+    height_overflow_policy: heightPolicy,
     defer_restore_until_disconnect: false,
     has_disconnect_grace_override: true,
     disconnect_grace_secs: 15,

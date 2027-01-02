@@ -153,6 +153,7 @@ enum RemoteWindowLayoutMode: String, CaseIterable, Identifiable {
 }
 
 enum MobileHeightOverflowPolicy: UInt32, CaseIterable, Identifiable {
+    case auto = 2
     case proportionalFit = 0
     case preserveWidth = 1
 
@@ -160,8 +161,20 @@ enum MobileHeightOverflowPolicy: UInt32, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .auto: return L10n.t("snug.height_auto")
         case .proportionalFit: return L10n.t("snug.height_proportional")
         case .preserveWidth: return L10n.t("snug.height_preserve_width")
+        }
+    }
+
+    func resolvedWireCode(forDensityPercent pct: Int) -> UInt32 {
+        switch self {
+        case .proportionalFit:
+            return 0
+        case .preserveWidth:
+            return 1
+        case .auto:
+            return pct < 95 ? 1 : 0
         }
     }
 }
@@ -389,7 +402,7 @@ final class MobileSessionViewModel: ObservableObject {
     }
     @Published var windowDensityPercent: Int = {
         let saved = UserDefaults.standard.integer(forKey: "openuu.ios.windowDensityPct")
-        return (75...150).contains(saved) ? saved : 100
+        return (40...150).contains(saved) ? saved : 100
     }() {
         didSet {
             UserDefaults.standard.set(windowDensityPercent, forKey: "openuu.ios.windowDensityPct")
@@ -398,9 +411,13 @@ final class MobileSessionViewModel: ObservableObject {
             }
         }
     }
-    @Published var heightOverflowPolicy: MobileHeightOverflowPolicy = MobileHeightOverflowPolicy(
-        rawValue: UInt32(UserDefaults.standard.integer(forKey: "openuu.ios.heightOverflowPolicy"))
-    ) ?? .proportionalFit {
+    @Published var heightOverflowPolicy: MobileHeightOverflowPolicy = {
+        if UserDefaults.standard.object(forKey: "openuu.ios.heightOverflowPolicy") != nil {
+            let raw = UInt32(max(0, UserDefaults.standard.integer(forKey: "openuu.ios.heightOverflowPolicy")))
+            return MobileHeightOverflowPolicy(rawValue: raw) ?? .auto
+        }
+        return .auto
+    }() {
         didSet {
             UserDefaults.standard.set(Int(heightOverflowPolicy.rawValue), forKey: "openuu.ios.heightOverflowPolicy")
             if phase.isConnected {
@@ -1347,7 +1364,7 @@ final class MobileSessionViewModel: ObservableObject {
         } else {
             base = 430.0
         }
-        let pct = Double(min(max(windowDensityPercent, 75), 150))
+        let pct = Double(min(max(windowDensityPercent, 40), 150))
         return max(300, Int((base * 100.0 / pct).rounded()))
     }
 
@@ -1376,7 +1393,7 @@ final class MobileSessionViewModel: ObservableObject {
     }
 
     func setWindowDensityPercent(_ pct: Int) {
-        let snapped = min(max(((pct + 2) / 5) * 5, 75), 150)
+        let snapped = min(max(((pct + 2) / 5) * 5, 40), 150)
         if windowDensityPercent != snapped {
             windowDensityPercent = snapped
         }
@@ -2372,7 +2389,18 @@ final class MobileSessionViewModel: ObservableObject {
 
     func resetRemoteFontZoom() {
         guard phase.isConnected else { return }
-        let defaultSteps: Int32 = UIDevice.current.userInterfaceIdiom == .pad ? 0 : 2
+        let defaultSteps: Int32
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            defaultSteps = windowDensityPercent < 54 ? -1 : 0
+        } else if windowDensityPercent >= 92 {
+            defaultSteps = 2
+        } else if windowDensityPercent >= 72 {
+            defaultSteps = 1
+        } else if windowDensityPercent >= 54 {
+            defaultSteps = 0
+        } else {
+            defaultSteps = -1
+        }
         currentFontZoomOffset = defaultSteps
         syncMobileViewportToHost(
             force: true,
@@ -2400,6 +2428,7 @@ final class MobileSessionViewModel: ObservableObject {
         let scale = Float(UIScreen.main.scale)
         let deviceKind = UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "phone"
         let graceSecs = UInt32(max(0, disconnectGracePreset.rawValue))
+        let wireHeightPolicy = heightOverflowPolicy.resolvedWireCode(forDensityPercent: windowDensityPercent)
 
         if !shouldEnable {
             let disabledKey = "disabled:w=\(targetWin)"
@@ -2413,7 +2442,7 @@ final class MobileSessionViewModel: ObservableObject {
                     preferredBaseWidth: 0,
                     deviceKind: deviceKind,
                     targetWindowID: targetWin,
-                    heightOverflowPolicy: heightOverflowPolicy.rawValue,
+                    heightOverflowPolicy: wireHeightPolicy,
                     deferRestoreUntilDisconnect: deferRestoreUntilDisconnect,
                     hasDisconnectGraceOverride: true,
                     disconnectGraceSecs: graceSecs
@@ -2427,7 +2456,7 @@ final class MobileSessionViewModel: ObservableObject {
 
         let wInt = Int(canvas.width.rounded())
         let hInt = Int(canvas.height.rounded())
-        let key = "en:\(wInt)x\(hInt):p=\(preferredWidth):w=\(targetWin):hp=\(heightOverflowPolicy.rawValue):dr=\(deferRestoreUntilDisconnect):gr=\(graceSecs)"
+        let key = "en:\(wInt)x\(hInt):p=\(preferredWidth):w=\(targetWin):hp=\(wireHeightPolicy):dr=\(deferRestoreUntilDisconnect):gr=\(graceSecs)"
         if !force && fontZoomDelta == 0 && !hasDefaultZoomOverride && key == lastSentViewportKey {
             return
         }
@@ -2443,7 +2472,7 @@ final class MobileSessionViewModel: ObservableObject {
             fontZoomDelta: fontZoomDelta,
             hasDefaultZoomOverride: hasDefaultZoomOverride,
             defaultZoomSteps: defaultZoomSteps,
-            heightOverflowPolicy: heightOverflowPolicy.rawValue,
+            heightOverflowPolicy: wireHeightPolicy,
             deferRestoreUntilDisconnect: deferRestoreUntilDisconnect,
             hasDisconnectGraceOverride: true,
             disconnectGraceSecs: graceSecs

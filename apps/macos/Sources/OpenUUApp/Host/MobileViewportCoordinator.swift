@@ -13,7 +13,7 @@ struct MobileZoomBook: Codable, Sendable {
         "com.todesktop.230313mzl4w4u92", // Cursor
         "dev.zed.Zed"
     ]
-    static let stepRange = -4...8
+    static let stepRange = -6...10
 
     var phoneSteps: [String: Int] = [:]
     var tabletSteps: [String: Int] = [:]
@@ -24,13 +24,36 @@ struct MobileZoomBook: Codable, Sendable {
         supportedBundleIDs.contains(bundleID)
     }
 
-    func targetSteps(for bundleID: String, deviceKind: String) -> Int {
+    static func densityAdaptedPhoneDefaultSteps(baseDefault: Int, effectiveDensityRatio: Double) -> Int {
+        if effectiveDensityRatio >= 0.92 {
+            return baseDefault
+        } else if effectiveDensityRatio >= 0.72 {
+            return min(baseDefault, 1)
+        } else if effectiveDensityRatio >= 0.54 {
+            return min(baseDefault, 0)
+        } else {
+            return min(baseDefault, -1)
+        }
+    }
+
+    func targetSteps(for bundleID: String, deviceKind: String, effectiveDensityRatio: Double = 1.0) -> Int {
         guard Self.isZoomable(bundleID) else { return 0 }
         let raw: Int
         if deviceKind == "tablet" {
-            raw = tabletSteps[bundleID] ?? defaultTabletSteps
+            if let explicit = tabletSteps[bundleID] {
+                raw = explicit
+            } else {
+                raw = effectiveDensityRatio < 0.54 ? min(defaultTabletSteps, -1) : defaultTabletSteps
+            }
         } else {
-            raw = phoneSteps[bundleID] ?? defaultPhoneSteps
+            if let explicit = phoneSteps[bundleID] {
+                raw = explicit
+            } else {
+                raw = Self.densityAdaptedPhoneDefaultSteps(
+                    baseDefault: defaultPhoneSteps,
+                    effectiveDensityRatio: effectiveDensityRatio
+                )
+            }
         }
         return min(max(raw, Self.stepRange.lowerBound), Self.stepRange.upperBound)
     }
@@ -228,8 +251,28 @@ final class MobileViewportCoordinator {
         }
     }
 
+    private func effectiveDensityRatio(for spec: ActiveSpec?) -> Double {
+        guard let spec, spec.enabled, spec.preferredBaseWidth > 0 else { return 1.0 }
+        let ratio = min(max(Double(spec.canvasHeightPt / max(spec.canvasWidthPt, 1)), 0.36), 2.25)
+        let refBase: Double
+        if spec.deviceKind == "tablet" {
+            refBase = max(640.0, Double((spec.canvasWidthPt / 1.24).rounded()))
+        } else {
+            refBase = ratio >= 1.0 ? 430.0 : max(760.0, (430.0 / ratio).rounded())
+        }
+        let clampedPref = Double(min(max(spec.preferredBaseWidth, 300), 3200))
+        return refBase / max(clampedPref, 1.0)
+    }
+
     func currentZoomSteps(for bundleID: String, deviceKind: String = "phone") -> Int {
-        zoomBook.targetSteps(for: bundleID, deviceKind: deviceKind)
+        if let applied = placedRecords.values.first(where: { $0.bundleID == bundleID })?.appliedZoomSteps {
+            return applied
+        }
+        return zoomBook.targetSteps(
+            for: bundleID,
+            deviceKind: deviceKind,
+            effectiveDensityRatio: effectiveDensityRatio(for: activeSpec)
+        )
     }
 
     /// Restores a specific placed window before closing it so the app does not persist mobile dimensions or font zoom.
@@ -356,6 +399,39 @@ final class MobileViewportCoordinator {
         }
     }
 
+    /// Pure geometry solver shared between live window fitting and unit tests.
+    nonisolated static func resolveTargetSize(
+        availW: CGFloat,
+        availH: CGFloat,
+        canvasWidthPt: CGFloat,
+        canvasHeightPt: CGFloat,
+        preferredBaseWidth: Int,
+        deviceKind: String,
+        heightOverflowPolicy: UInt32
+    ) -> CGSize {
+        let clampedAvailW = max(300, availW)
+        let clampedAvailH = max(300, availH)
+        let ratio = min(max(Double(canvasHeightPt / max(canvasWidthPt, 1)), 0.36), 2.25)
+        let baseLogicalW: CGFloat
+        if preferredBaseWidth > 0 {
+            baseLogicalW = CGFloat(min(max(preferredBaseWidth, 300), 3200))
+        } else if deviceKind == "tablet" {
+            baseLogicalW = max(640, (canvasWidthPt / 1.24).rounded())
+        } else {
+            baseLogicalW = ratio >= 1.0 ? 430 : max(760, CGFloat((430.0 / ratio).rounded()))
+        }
+
+        var targetW = min(clampedAvailW, max(300, baseLogicalW))
+        var targetH = CGFloat((Double(targetW) * ratio).rounded())
+        if targetH > clampedAvailH {
+            targetH = clampedAvailH
+            if heightOverflowPolicy == 0 {
+                // Proportional fit to screen height so phone canvas stays 0-black-bar 1:1 aspect
+                targetW = min(clampedAvailW, max(300, CGFloat((Double(targetH) / ratio).rounded())))
+            }
+        }
+        return CGSize(width: targetW, height: targetH)
+    }
     /// Computes CoreGraphics top-left coordinate `visibleFrame` for the screen currently hosting `windowFrame`.
     /// Never moves the window onto another screen or virtual display.
     private static func inPlaceScreenWorkArea(for windowFrame: CGRect) -> CGRect {
@@ -480,26 +556,18 @@ final class MobileViewportCoordinator {
             let workArea = Self.inPlaceScreenWorkArea(for: liveFrame)
             let availW = max(300, workArea.width)
             let availH = max(300, workArea.height)
-
             let ratio = min(max(Double(spec.canvasHeightPt / max(spec.canvasWidthPt, 1)), 0.36), 2.25)
-            let baseLogicalW: CGFloat
-            if spec.preferredBaseWidth > 0 {
-                baseLogicalW = CGFloat(min(max(spec.preferredBaseWidth, 300), 1920))
-            } else if spec.deviceKind == "tablet" {
-                baseLogicalW = max(640, (spec.canvasWidthPt / 1.24).rounded())
-            } else {
-                baseLogicalW = ratio >= 1.0 ? 430 : max(760, CGFloat((430.0 / ratio).rounded()))
-            }
-
-            var targetW = min(availW, max(300, baseLogicalW))
-            var targetH = CGFloat((Double(targetW) * ratio).rounded())
-            if targetH > availH {
-                targetH = availH
-                if spec.heightOverflowPolicy == 0 {
-                    // Proportional fit to screen height so phone canvas stays 0-black-bar 1:1 aspect
-                    targetW = min(availW, max(300, CGFloat((Double(targetH) / ratio).rounded())))
-                }
-            }
+            let resolved = Self.resolveTargetSize(
+                availW: availW,
+                availH: availH,
+                canvasWidthPt: spec.canvasWidthPt,
+                canvasHeightPt: spec.canvasHeightPt,
+                preferredBaseWidth: spec.preferredBaseWidth,
+                deviceKind: spec.deviceKind,
+                heightOverflowPolicy: spec.heightOverflowPolicy
+            )
+            let targetW = resolved.width
+            let targetH = resolved.height
 
             let anchorFrame = record.originalFrame
             let clampOrigin = { (w: CGFloat, h: CGFloat) -> CGPoint in
@@ -539,7 +607,12 @@ final class MobileViewportCoordinator {
 
         // 3. Apply or adjust terminal/code-editor font zoom (`⌘+` / `⌘-`)
         if MobileZoomBook.isZoomable(bundleID) {
-            var desiredTotal = zoomBook.targetSteps(for: bundleID, deviceKind: spec.deviceKind)
+            let densityRatio = effectiveDensityRatio(for: spec)
+            var desiredTotal = zoomBook.targetSteps(
+                for: bundleID,
+                deviceKind: spec.deviceKind,
+                effectiveDensityRatio: densityRatio
+            )
             if fontZoomDelta != 0 {
                 desiredTotal = min(
                     max(record.appliedZoomSteps + fontZoomDelta, MobileZoomBook.stepRange.lowerBound),

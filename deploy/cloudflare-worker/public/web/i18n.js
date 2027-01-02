@@ -3,7 +3,7 @@
 export const DICT = {
   "zh-CN": {
     title: "OpenUU Web — 浏览器直连远控与独立窗口",
-    expBadge: "v0.14.0-exp.5",
+    expBadge: "v0.14.0-exp.6",
     installPwa: "安装为桌面应用（无地址栏独立窗）",
     installedPwa: "桌面应用模式已启用",
     backHome: "返回官网",
@@ -97,6 +97,8 @@ export const DICT = {
     touchFitOff: "单指滚动：关",
     layoutFitOn: "窗口自适应：开",
     layoutFitOff: "原窗口布局",
+    snugPanorama: "密度：全景 45%",
+    snugUltra: "密度：超广 60%",
     snugCompact: "密度：紧凑 85%",
     snugStandard: "密度：标准 100%",
     snugLarge: "密度：大字 125%",
@@ -114,7 +116,7 @@ export const DICT = {
   },
   en: {
     title: "OpenUU Web — Browser P2P Remote Desktop & Pop-Out Windows",
-    expBadge: "v0.14.0-exp.5",
+    expBadge: "v0.14.0-exp.6",
     installPwa: "Install Desktop App (Clean Pop-Out Windows)",
     installedPwa: "Desktop App Mode Active",
     backHome: "Website",
@@ -208,6 +210,8 @@ export const DICT = {
     touchFitOff: "Touch Scroll: Off",
     layoutFitOn: "Snug Fit: On",
     layoutFitOff: "Original Layout",
+    snugPanorama: "Scale: Panorama 45%",
+    snugUltra: "Scale: Ultra 60%",
     snugCompact: "Scale: Compact 85%",
     snugStandard: "Scale: Standard 100%",
     snugLarge: "Scale: Large 125%",

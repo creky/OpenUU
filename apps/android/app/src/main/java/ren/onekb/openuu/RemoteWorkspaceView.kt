@@ -2193,9 +2193,9 @@ private fun SessionControlSheet(
                                                 text = "−",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (windowDensityPercent > 75) WsTextPrimary else WsTextMuted,
+                                                color = if (windowDensityPercent > 40) WsTextPrimary else WsTextMuted,
                                                 modifier = Modifier
-                                                    .clickable(enabled = windowDensityPercent > 75) { onAdjustDensity(-5) }
+                                                    .clickable(enabled = windowDensityPercent > 40) { onAdjustDensity(-5) }
                                                     .padding(horizontal = 11.dp, vertical = 5.dp)
                                             )
                                             Text(
@@ -2223,9 +2223,10 @@ private fun SessionControlSheet(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     listOf(
+                                        60 to tr("snug.density_ultra"),
                                         85 to tr("snug.density_compact"),
                                         100 to tr("snug.density_standard"),
                                         125 to tr("snug.density_large")
@@ -2239,15 +2240,16 @@ private fun SessionControlSheet(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Box(
-                                                modifier = Modifier.padding(vertical = 6.dp),
+                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = label,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                     color = if (selected) WsTextPrimary else WsTextMuted,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }

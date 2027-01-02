@@ -908,7 +908,7 @@ final class AppState: ObservableObject {
                         )
                         self.captureManager.onMobileViewportTargetReceived(enabled: enabled, targetWindowID: targetWinID)
                         await self.captureManager.syncNow()
-                        if zoomDelta != 0 {
+                        if zoomDelta != 0 || hasZoomOverride || (enabled && prefBaseW > 0) {
                             await self.pushHostAppListToClient(session: session)
                         }
                     }

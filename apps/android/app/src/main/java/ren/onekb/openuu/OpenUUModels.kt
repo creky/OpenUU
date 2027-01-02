@@ -193,14 +193,21 @@ enum class RemoteWindowLayoutMode(
 }
 
 enum class MobileHeightOverflowPolicy(val code: Int, private val labelKey: String) {
+    AUTO(2, "snug.height_auto"),
     PROPORTIONAL_FIT(0, "snug.height_proportional"),
     PRESERVE_WIDTH(1, "snug.height_preserve_width");
 
     val label: String get() = L10n.t(labelKey)
 
+    fun resolvedWireCode(densityPercent: Int): Int = when (this) {
+        PROPORTIONAL_FIT -> 0
+        PRESERVE_WIDTH -> 1
+        AUTO -> if (densityPercent < 95) 1 else 0
+    }
+
     companion object {
         fun fromCode(code: Int): MobileHeightOverflowPolicy =
-            entries.firstOrNull { it.code == code } ?: PROPORTIONAL_FIT
+            entries.firstOrNull { it.code == code } ?: AUTO
     }
 }
 

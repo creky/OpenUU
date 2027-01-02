@@ -2272,7 +2272,7 @@ private struct SessionControlSheet: View {
                                                     .font(.system(size: 11, weight: .bold))
                                                     .frame(width: 30, height: 26)
                                             }
-                                            .disabled(viewModel.windowDensityPercent <= 75)
+                                            .disabled(viewModel.windowDensityPercent <= 40)
 
                                             Button {
                                                 viewModel.setWindowDensityPercent(100)
@@ -2295,17 +2295,25 @@ private struct SessionControlSheet: View {
                                         .background(OpenUUTheme.keycap, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     }
 
-                                    HStack(spacing: 6) {
-                                        ForEach([(85, L10n.t("snug.density_compact")), (100, L10n.t("snug.density_standard")), (125, L10n.t("snug.density_large"))], id: \.0) { pct, title in
+                                    HStack(spacing: 5) {
+                                        ForEach([
+                                            (60, L10n.t("snug.density_ultra")),
+                                            (85, L10n.t("snug.density_compact")),
+                                            (100, L10n.t("snug.density_standard")),
+                                            (125, L10n.t("snug.density_large"))
+                                        ], id: \.0) { pct, title in
                                             let selected = viewModel.windowDensityPercent == pct
                                             Button {
                                                 viewModel.setWindowDensityPercent(pct)
                                             } label: {
                                                 Text(title)
-                                                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.8)
                                                     .foregroundStyle(selected ? OpenUUTheme.textPrimary : OpenUUTheme.textSecondary)
                                                     .frame(maxWidth: .infinity)
                                                     .padding(.vertical, 6)
+                                                    .padding(.horizontal, 2)
                                                     .background(
                                                         selected ? OpenUUTheme.activeTab : OpenUUTheme.barBg,
                                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)

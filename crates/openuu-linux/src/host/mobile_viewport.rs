@@ -137,12 +137,25 @@ impl MobileViewportCoordinator {
         }
 
         let aspect = (spec.canvas_height_pt / spec.canvas_width_pt).clamp(0.35, 2.8);
+        let is_tablet = spec.device_kind.eq_ignore_ascii_case("tablet");
+        let ref_base_w: f32 = if is_tablet {
+            (spec.canvas_width_pt / 1.24).max(640.0)
+        } else if aspect >= 1.0 {
+            430.0
+        } else {
+            (430.0 / aspect).max(760.0)
+        };
         let base_w = if spec.preferred_base_width > 0 {
-            spec.preferred_base_width.clamp(380, 2400)
-        } else if spec.device_kind.eq_ignore_ascii_case("tablet") {
+            spec.preferred_base_width.clamp(300, 3200)
+        } else if is_tablet {
             1024
         } else {
             680
+        };
+        let density_ratio = if spec.preferred_base_width > 0 {
+            ref_base_w / (base_w as f32).max(1.0)
+        } else {
+            1.0
         };
 
         let max_scr_w = screen_size.0.saturating_sub(48).max(380);
@@ -164,14 +177,23 @@ impl MobileViewportCoordinator {
             return;
         };
         let app_key = app_id.to_ascii_lowercase();
-        let is_tablet = spec.device_kind.eq_ignore_ascii_case("tablet");
 
         let default_steps = if spec.has_default_zoom_override {
             spec.default_zoom_steps
         } else if is_tablet {
-            guard.0.default_tablet_steps
-        } else {
+            if density_ratio < 0.54 {
+                guard.0.default_tablet_steps.min(-1)
+            } else {
+                guard.0.default_tablet_steps
+            }
+        } else if density_ratio >= 0.92 {
             guard.0.default_phone_steps
+        } else if density_ratio >= 0.72 {
+            guard.0.default_phone_steps.min(1)
+        } else if density_ratio >= 0.54 {
+            guard.0.default_phone_steps.min(0)
+        } else {
+            guard.0.default_phone_steps.min(-1)
         };
 
         let zoom_map = if is_tablet {
@@ -181,8 +203,10 @@ impl MobileViewportCoordinator {
         };
         let desired_zoom = if is_zoomable_app_identifier(&app_key) {
             let cur = zoom_map.get(&app_key).copied().unwrap_or(default_steps);
-            let updated = (cur + spec.font_zoom_delta).clamp(-4, 8);
-            zoom_map.insert(app_key.clone(), updated);
+            let updated = (cur + spec.font_zoom_delta).clamp(-6, 10);
+            if spec.font_zoom_delta != 0 || spec.has_default_zoom_override {
+                zoom_map.insert(app_key.clone(), updated);
+            }
             updated
         } else {
             0

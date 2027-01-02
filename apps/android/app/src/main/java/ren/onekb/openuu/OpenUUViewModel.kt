@@ -265,12 +265,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     val windowLayoutMode: StateFlow<RemoteWindowLayoutMode> = _windowLayoutMode.asStateFlow()
 
     private val _windowDensityPercent = MutableStateFlow(
-        audioPrefs.getInt("window_density_pct", 100).coerceIn(75, 150)
+        audioPrefs.getInt("window_density_pct", 100).coerceIn(40, 150)
     )
     val windowDensityPercent: StateFlow<Int> = _windowDensityPercent.asStateFlow()
 
     private val _heightOverflowPolicy = MutableStateFlow(
-        MobileHeightOverflowPolicy.fromCode(audioPrefs.getInt("height_overflow_policy", 0))
+        if (audioPrefs.contains("height_overflow_policy")) {
+            MobileHeightOverflowPolicy.fromCode(audioPrefs.getInt("height_overflow_policy", 2))
+        } else {
+            MobileHeightOverflowPolicy.AUTO
+        }
     )
     val heightOverflowPolicy: StateFlow<MobileHeightOverflowPolicy> = _heightOverflowPolicy.asStateFlow()
 
@@ -1791,7 +1795,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
     }
 
     fun setWindowDensityPercent(pct: Int) {
-        val snapped = (((pct + 2) / 5) * 5).coerceIn(75, 150)
+        val snapped = (((pct + 2) / 5) * 5).coerceIn(40, 150)
         if (_windowDensityPercent.value != snapped) {
             _windowDensityPercent.value = snapped
             audioPrefs.edit().putInt("window_density_pct", snapped).apply()
@@ -1859,7 +1863,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
             isLand -> maxOf(760.0, 430.0 / maxOf(0.36, (ch / maxOf(cw, 1f)).toDouble()))
             else -> 430.0
         }
-        val pct = _windowDensityPercent.value.coerceIn(75, 150).toDouble()
+        val pct = _windowDensityPercent.value.coerceIn(40, 150).toDouble()
         return maxOf(300, ((base * 100.0) / pct).toInt())
     }
 
@@ -1990,7 +1994,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
 
     fun resetRemoteFontZoom() {
         if (!_connectionPhase.value.isConnected) return
-        val defSteps = if (lastCanvasIsTablet) 0 else 2
+        val pct = _windowDensityPercent.value
+        val defSteps = when {
+            lastCanvasIsTablet -> if (pct < 54) -1 else 0
+            pct >= 92 -> 2
+            pct >= 72 -> 1
+            pct >= 54 -> 0
+            else -> -1
+        }
         _currentFontZoomOffset.value = defSteps
         syncMobileViewportToHost(
             force = true,
@@ -2017,7 +2028,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application),
         val shouldEnable = (_windowLayoutMode.value == RemoteWindowLayoutMode.SNUG_ADAPTIVE) && !isFullDesktop && !isExcluded
         val deviceKind = if (lastCanvasIsTablet) "tablet" else "phone"
         val dpr = lastCanvasDensityScale
-        val heightPolicy = _heightOverflowPolicy.value.code
+        val heightPolicy = _heightOverflowPolicy.value.resolvedWireCode(_windowDensityPercent.value)
         val deferRestore = _deferRestoreUntilDisconnect.value
         val graceSecs = _disconnectGracePreset.value.seconds
 

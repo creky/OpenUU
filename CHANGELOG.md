@@ -4,6 +4,42 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 本文件记录 OpenUU 各版本的核心更新内容，并与 GitHub Releases 发布说明保持同步。自 `v0.7.15` 起，所有发布说明均同步提供**英文**与**简体中文**版本。
 
+## [v0.14.0-exp.6] - 2027-01-02 (Beta Pre-release)
+
+### English
+
+**Beta update (`exp.6`) expanding mobile Snug View Density down to `40%–150%` (up to `~1075 pt` wide in portrait and `~2270 pt` wide in landscape), eliminating the Host physical-screen height ceiling clamp (`availH / ratio`) that previously froze window widening on laptops and QHD displays, raising the Host logical width ceiling to `3200 pt`, and scaling default terminal/code-editor font zoom automatically with view density — alongside all `v0.14.0` Beta features.**
+
+> **Important:** Please update **both the mobile Client (iOS / Android / Web) and the desktop Host (macOS / Windows / Linux)** to `v0.14.0-exp.6` for the full `40%` ultra-wide density range, `3200 pt` logical width cap, and density-adaptive editor/terminal font zoom.
+
+#### What's New & Improved in `v0.14.0-exp.6`
+- **Lower Mobile View Density Floor from `75%` to `40%` + One-Tap `Ultra 60%` Preset (`iOS`, `Android`, `Mobile Web`).** Mobile clients can now dial `View Density` all the way down to `40%` in `5%` steps (`~1075 pt` logical width on portrait phones and `~2270 pt` in landscape, vs the previous `75%` / `573 pt` limit), with a new one-tap **`Ultra 60%`** (`~717 pt` portrait) quick chip in the workspace layout popover (localized across all 10 UI languages) and **`Panorama 45%` / `Ultra 60%`** presets in Mobile Web.
+- **Smart Height-Overflow Width Preservation at Low Densities (`MobileHeightOverflowPolicy.auto`).** Previously, `heightOverflowPolicy` defaulted unconditionally to `proportionalFit (0)`, which clamped `targetW` back down to `availH / ratio` whenever `targetW × ratio > availH` — silently freezing portrait phone window width at `~435 pt` on MacBook / 1080p laptop screens and `~677 pt` (`~63%`) on `2560×1440` displays. The new default **`Auto (Widen at Low Density)`** mode keeps zero-black-bar `proportionalFit (0)` at `>= 95%` density (`100%` standard / `125%` large) on short laptop displays, and automatically switches to `preserveWidth (1)` when density is lowered below `95%` so every step down (`85% → 60% → 50% → 40%`) genuinely widens the remote window to show more content (manual `No Bars` and `Preserve Width` overrides remain available in Settings).
+- **Higher `3200 pt` Host Width Ceiling & Density-Adaptive Editor/Terminal Font Zoom (`macOS`, `Windows`, `Linux`).** Raised the Host `preferredBaseWidth` clamp cap from `1920 pt` to `3200 pt` (still bounded by the Host display's `workArea.width`) so landscape phones and tablets at `40%–50%` density can utilize full 2K/4K desktop widths. For terminals and code editors (VS Code, Cursor, Zed, Ghostty, Terminal, iTerm2, Windows Terminal) without a manual per-app `A−/A+` override, default phone font zoom now scales down automatically as density decreases (`100%` → `+2`, `85%` → `+1`, `60%` → `0` native desktop font, `40%–50%` → `-1` compact font), and the manual font zoom range is widened to `-6...10`.
+
+#### `v0.14.0` Beta Feature Highlights (Carried Forward from `exp.1`–`exp.5`)
+- **Full-Desktop Window Dragging, Titlebar Double-Click Zoom, WAN-Burst Drag Pacing & Detached Top Control Bar (`exp.4`–`exp.5`).** Dedicated `.hidSystemState` mouse event source with paired `mouseEventNumber`, `22 ms` post-`mouseDown` drag-initiation settle for Electron/Chromium/custom-titlebar windows over WAN Relay, live Full-Desktop cursor sync, and unobstructed detached top control bar by default.
+- **Windows Controller Typing & Lock-Screen (`Winlogon`) PIN/Password Input (`exp.3`, [#109](https://github.com/onekb/OpenUU/issues/109)).** Restored printable character & IME commits through `ImeTextSink` on Windows Controllers and added hardware VK/scancode credential typing on Windows `Winlogon` Lock Screens.
+- **WeChat / Remote-App File Drag-Out & Live In-Window Visual Follower (`exp.2`).** Instant `.drag` pasteboard probing on drag start, sub-pixel `< 0.5pt` drag remainder preservation, `file:///.file/id=...` reference resolution, and a click-through in-window file drag follower badge before border handoff.
+- **Cloud-Dispatched Direct-IP Backup Relays, Native Folder Drag-Out / Drop-In, Key-Hold Auto-Repeat & `A → B → A` Clipboard Sync (`exp.1`, #99).** Multi-node bare-IP backup relays with 24h diff dialog, native Remote File Manager folder drag-out/drop-in, cross-platform held-key auto-repeat, and `A → B → A` clipboard origin tracking.
+
+### 简体中文
+
+**Beta 更新版（`exp.6`）：将移动端「视野密度」下限从 `75%` 大幅扩展至 `40% ~ 150%`（手机竖屏最宽可达约 `1075pt`、横屏可达约 `2270pt`），新增「超广 60%」快捷档位，彻底解除被控端物理屏幕高度（`availH`）在低密度下反锁窗口宽度的隐藏瓶颈，并将被控端最大逻辑宽度放宽至 `3200pt`、让终端与代码编辑器默认字号随视野密度自动缩减，尽可能在移动端一屏容纳更多桌面窗口内容；并完整包含 `v0.14.0` Beta 全部新特性。**
+
+> **升级提示：** 请将**移动端（iOS / Android / Web）与电脑被控端（macOS / Windows / Linux）同步更新至 `v0.14.0-exp.6`**，以完整启用 `40%` 超广角视野密度、`3200pt` 宽度上限及编辑器/终端字号自动随密度退让。
+
+#### `v0.14.0-exp.6` 核心改进
+- **视野密度下探至 `40% ~ 150%` 并新增「超广 60%」一键快捷档位（`iOS`、`Android`、`Mobile Web`）。** 移动端视野密度步进下限由 `75%`（竖屏仅约 `573pt` 宽）下调至 **`40%`**（手机竖屏可达约 **`1075pt` 宽**，横屏可达约 **`2270pt` 宽**），在工作区快捷布局面板新增 **`超广 60%`**（竖屏约 `717pt` 宽）一键切换按钮（完整适配全部 10 种界面语言），并在网页端新增 **`密度：全景 45%`** 与 **`密度：超广 60%`** 档位，轻松在手机上完整展开双栏/三栏桌面软件界面。
+- **新增默认「智能（低密度自动保宽）」屏幕高度溢出策略（`MobileHeightOverflowPolicy.auto`）。** 此前默认固定采用 `proportionalFit (0)`（等比无黑边），一旦 `目标宽度 × 手机高宽比 > 被控端屏幕可用高度` 就会把窗口宽度强行反缩回 `availH / ratio`——导致竖屏手机连 MacBook / 1080p 笔记本时窗口宽度被卡死在 `~435pt`，连 `2560×1440` 显示器时也在 `~677pt`（约 `63%`）封顶不再变宽。现默认升级为**智能保宽**：在 `>= 95%` 标准/大字密度下仍保持 0 黑边等比铺满；当用户主动调低密度至 `< 95%` 时自动切换为 `preserveWidth (1)`，在屏幕高度触顶后继续横向拓宽窗口以呈现更多内容（设置页仍保留手动强制「无黑边铺满」或「优先保持窗口宽度」选项）。
+- **被控端逻辑宽度上限提升至 `3200pt` + 终端/代码编辑器默认字号随密度自动退让（`macOS`、`Windows`、`Linux`）。** 被控端 `preferredBaseWidth` 上限由 `1920pt` 提升至 **`3200pt`**（仍受当前物理显示器可用宽度安全约束），释放横屏手机与平板在 2K/4K 显示器上的完整桌面视野；同时对未手动单独覆盖 `A−/A+` 的终端与代码编辑器（VS Code、Cursor、Zed、Ghostty、Terminal、iTerm2、Windows Terminal），手机端默认字号随密度自动缩减（`100%` 为 `+2` → `85%` 为 `+1` → `60%` 为 `0` 原生桌面字号 → `40%~50%` 为 `-1` 紧凑字号），并将手动字号调节范围扩展至 `-6...10`。
+
+#### `v0.14.0` Beta 核心特性汇总（承接自 `exp.1`–`exp.5`）
+- **全屏远程窗口拖拽、双击标题栏放大、广域网突发包起拖时序保护与顶部控制条默认外置防遮挡（`exp.4`–`exp.5`）。** 独立 `.hidSystemState` 鼠标事件源与成对 `mouseEventNumber`，`22ms` 起拖保护彻底解决广域网中继下 Electron / 自定义标题栏窗口拖不动的问题，全屏悬停光标实时同步，且全屏顶部控制条默认外置不遮挡远端置顶窗口标题栏与菜单栏。
+- **Windows 控制端打字与被控端锁屏（`Winlogon`）PIN / 密码输入修复（`exp.3`，[#109](https://github.com/onekb/OpenUU/issues/109)）。** 修复 Windows 控制端 `ImeTextSink` 普通字符与输入法上屏提交，并支持在 Windows `Winlogon` 锁屏界面通过硬件虚拟键码/扫描码输入 PIN 与密码。
+- **微信及远程应用文件拖出与窗口内实时“跟着走”预览（`exp.2`）。** 起拖即时探测 `.drag` 剪贴板，保留 120Hz `< 0.5pt` 亚像素拖拽余数与 `file:///.file/id=...` 引用解析，并在单窗口越界移交本机访达/资源管理器前提供实时跟随光标的文件浮层。
+- **云端下发裸 IP 备用中继、远程文件管理器原生文件夹拖出 / 拖入、长按连发与 `A → B → A` 剪贴板同步（`exp.1`，#99）。** 支持多备用中继与裸 IP 直连协商及 24 小时双栏对比面板、远端文件夹直拖访达、全平台长按连发以及 `A → B → A` 重复复制同步。
+
 ## [v0.14.0-exp.5] - 2027-01-01 (Beta Pre-release)
 
 ### English

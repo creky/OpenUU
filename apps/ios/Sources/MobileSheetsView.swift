@@ -510,7 +510,7 @@ struct SettingsLogsSheet: View {
                             get: { viewModel.windowDensityPercent },
                             set: { viewModel.setWindowDensityPercent($0) }
                         ),
-                        in: 75...150,
+                        in: 40...150,
                         step: 5
                     ) {
                         HStack {

@@ -171,16 +171,55 @@ public sealed class MobileViewportCoordinator
         return false;
     }
 
+    private static int DensityAdaptedPhoneDefaultSteps(int baseDefault, double effectiveDensityRatio)
+    {
+        if (effectiveDensityRatio >= 0.92) return baseDefault;
+        if (effectiveDensityRatio >= 0.72) return Math.Min(baseDefault, 1);
+        if (effectiveDensityRatio >= 0.54) return Math.Min(baseDefault, 0);
+        return Math.Min(baseDefault, -1);
+    }
+
+    private static double ComputeEffectiveDensityRatio(ActiveSpec? spec)
+    {
+        if (spec is not { Enabled: true } s || s.PreferredBaseWidth == 0) return 1.0;
+        double ratio = Math.Clamp(s.CanvasHeightPt / Math.Max(s.CanvasWidthPt, 1f), 0.36, 2.25);
+        double refBase = s.DeviceKind == "tablet"
+            ? Math.Max(640.0, s.CanvasWidthPt / 1.24)
+            : (ratio >= 1.0 ? 430.0 : Math.Max(760.0, 430.0 / ratio));
+        double clampedPref = Math.Clamp(s.PreferredBaseWidth, 300u, 3200u);
+        return refBase / Math.Max(clampedPref, 1.0);
+    }
+
+    private int ResolveTargetZoomStepsLocked(string appId, string kind, double densityRatio)
+    {
+        int raw;
+        if (kind == "tablet")
+        {
+            raw = _zoomBook.TabletSteps.TryGetValue(appId, out int t)
+                ? t
+                : (densityRatio < 0.54 ? Math.Min(_zoomBook.DefaultTabletSteps, -1) : _zoomBook.DefaultTabletSteps);
+        }
+        else
+        {
+            raw = _zoomBook.PhoneSteps.TryGetValue(appId, out int p)
+                ? p
+                : DensityAdaptedPhoneDefaultSteps(_zoomBook.DefaultPhoneSteps, densityRatio);
+        }
+        return Math.Clamp(raw, -6, 10);
+    }
+
     public int GetCurrentZoomSteps(string appId, string? exePath = null)
     {
         if (!IsZoomableApp(appId, exePath)) return 0;
         lock (_gate)
         {
+            foreach (var rec in _placed.Values)
+            {
+                if (string.Equals(rec.AppId, appId, StringComparison.OrdinalIgnoreCase))
+                    return rec.AppliedZoomSteps;
+            }
             string kind = CurrentSpec?.DeviceKind ?? "phone";
-            int raw = kind == "tablet"
-                ? (_zoomBook.TabletSteps.TryGetValue(appId, out int t) ? t : _zoomBook.DefaultTabletSteps)
-                : (_zoomBook.PhoneSteps.TryGetValue(appId, out int p) ? p : _zoomBook.DefaultPhoneSteps);
-            return Math.Clamp(raw, -4, 8);
+            return ResolveTargetZoomStepsLocked(appId, kind, ComputeEffectiveDensityRatio(CurrentSpec));
         }
     }
 
@@ -572,7 +611,7 @@ public sealed class MobileViewportCoordinator
             double baseLogicalW;
             if (spec.PreferredBaseWidth > 0)
             {
-                baseLogicalW = Math.Clamp(spec.PreferredBaseWidth, 300u, 1920u);
+                baseLogicalW = Math.Clamp(spec.PreferredBaseWidth, 300u, 3200u);
             }
             else if (spec.DeviceKind == "tablet")
             {
@@ -661,12 +700,11 @@ public sealed class MobileViewportCoordinator
             int diff;
             lock (_gate)
             {
-                int baseTarget = spec.DeviceKind == "tablet"
-                    ? (_zoomBook.TabletSteps.TryGetValue(appId, out int t) ? t : _zoomBook.DefaultTabletSteps)
-                    : (_zoomBook.PhoneSteps.TryGetValue(appId, out int p) ? p : _zoomBook.DefaultPhoneSteps);
+                double densityRatio = ComputeEffectiveDensityRatio(spec);
+                int baseTarget = ResolveTargetZoomStepsLocked(appId, spec.DeviceKind, densityRatio);
                 desiredTotal = fontZoomDelta != 0
-                    ? Math.Clamp(record.AppliedZoomSteps + fontZoomDelta, -4, 8)
-                    : Math.Clamp(baseTarget, -4, 8);
+                    ? Math.Clamp(record.AppliedZoomSteps + fontZoomDelta, -6, 10)
+                    : baseTarget;
                 if (fontZoomDelta != 0)
                 {
                     if (spec.DeviceKind == "tablet") _zoomBook.TabletSteps[appId] = desiredTotal;
